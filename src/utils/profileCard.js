@@ -2,7 +2,7 @@
 const path = require('path');
 const fs = require('fs');
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
-const { getProfileTrackDisplayName } = require('./search');
+const { getProfileTrackTitle } = require('./search');
 
 // ============================================================
 // EUPHIE PLAYCARD
@@ -860,7 +860,7 @@ async function generateProfileCard(
         ctx,
         CARD.tracks,
         tracks,
-        track => getProfileTrackDisplayName(track),
+        track => getProfileTrackTitle(track),
         track => formatDuration(track.listeningMs),
         statsLabelColor
     );

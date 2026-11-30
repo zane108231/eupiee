@@ -461,7 +461,7 @@ function getTrackDisplayName(track) {
     return author === "Unknown artist" ? title : `${title} by ${author}`;
 }
 
-function getProfileTrackDisplayName(track) {
+function getProfileTrackParts(track) {
     const rawTrackTitle = String(track?.trackTitle || "Unknown Track");
     const rawTitle = cleanDisplayTitle(rawTrackTitle);
     const artistSource = String(track?.trackArtistSource || "").toLowerCase();
@@ -474,7 +474,7 @@ function getProfileTrackDisplayName(track) {
         const title = cleanDisplayTitle(byMatch[1]);
         const artist = cleanDisplayArtist(byMatch[2]);
         if (title && artist && artist !== "Unknown artist") {
-            return `${title} - ${artist}`;
+            return { title, artist };
         }
     }
 
@@ -494,13 +494,13 @@ function getProfileTrackDisplayName(track) {
                 .filter((_, index) => index !== artistIndex)
                 .join(" - ")
                 .trim();
-            if (title) return `${title} - ${storedArtist}`;
+            if (title) return { title, artist: storedArtist };
         }
 
         const inferredArtist = cleanDisplayArtist(parts[0]);
         const inferredTitle = parts.slice(1).join(" - ").trim();
         if (inferredArtist && inferredTitle) {
-            return `${inferredTitle} - ${inferredArtist}`;
+            return { title: inferredTitle, artist: inferredArtist };
         }
     }
 
@@ -512,16 +512,29 @@ function getProfileTrackDisplayName(track) {
         artistSource !== "spotify" &&
         artistSource !== "parsed"
     ) {
-        return rawTitle;
+        return { title: rawTitle, artist: "" };
     }
 
-    if (!storedArtist || storedArtist === "Unknown artist") return rawTitle;
+    if (!storedArtist || storedArtist === "Unknown artist") {
+        return { title: rawTitle, artist: "" };
+    }
 
     const byArtist = rawTitle.match(
         new RegExp(`^(.*?)\\s+by\\s+${storedArtist.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i")
     );
     const title = cleanDisplayTitle(byArtist ? byArtist[1] : rawTitle);
-    return title ? `${title} - ${storedArtist}` : storedArtist;
+    return { title, artist: title ? storedArtist : "" };
+}
+
+function getProfileTrackTitle(track) {
+    const { title } = getProfileTrackParts(track);
+    return title || "Unknown Track";
+}
+
+function getProfileTrackDisplayName(track) {
+    const { title, artist } = getProfileTrackParts(track);
+    if (title && artist) return `${title} - ${artist}`;
+    return title || artist || "Unknown Track";
 }
 
 function getSpotifyTrackDisplayName(track) {
@@ -862,6 +875,7 @@ module.exports = {
     rankSearchTracks,
     getTrackDisplayName,
     getProfileTrackDisplayName,
+    getProfileTrackTitle,
     getSpotifyTrackDisplayName,
     getSpotifyTrackDisplayParts,
     getSpotifyTrackFailureName,

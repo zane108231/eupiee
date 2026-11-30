@@ -566,7 +566,18 @@ async function handleButtonInteraction(client, interaction) {
         }
 
         case "autoplay": {
-            guildData.autoplay = !guildData.autoplay;
+            player.autoplayEnabled = !player.autoplayEnabled;
+            if (player.autoplayEnabled) {
+                player.autoplayRequesterId = interaction.user.id;
+                await require("../utils/autoplay").startAutoplayIfIdle(
+                    client,
+                    player,
+                    guildData
+                );
+            } else {
+                delete player.autoplayRequesterId;
+            }
+            await persistPlayer(client, player);
             needsVisualUpdate = true;
             break;
         }

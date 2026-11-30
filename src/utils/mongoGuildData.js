@@ -9,7 +9,6 @@ function createDefaultGuildData() {
     return {
         playerMessageId: null,
         playerChannelId: null,
-        autoplay: false,
         loop: "none",
         volume: 75,
         shuffle: false,
@@ -121,6 +120,7 @@ function getGuildData(guildId) {
                                 currentSessionId: current.currentSessionId || doc.currentSessionId,
                             };
                             Object.assign(current, doc, timers);
+                            delete current.autoplay;
                         }
                     }
                 } catch (err) {
@@ -151,6 +151,7 @@ async function getGuildDataAsync(guildId) {
                 currentSessionId: data.currentSessionId || doc.currentSessionId,
             };
             Object.assign(data, doc, timers);
+            delete data.autoplay;
         }
     } catch (error) {
         console.error(
@@ -179,6 +180,7 @@ async function saveGuildData(guildId, data) {
     try {
         const db = getDB();
         const dataToSave = { ...data };
+        delete dataToSave.autoplay;
 
         // Do not serialize active timer handles to MongoDB
         delete dataToSave.updateInterval;
@@ -203,7 +205,7 @@ async function saveGuildData(guildId, data) {
 
         await db.collection('guildData').updateOne(
             { guildId },
-            { $set: dataToSave },
+            { $set: dataToSave, $unset: { autoplay: "" } },
             { upsert: true }
         );
     } catch (err) {

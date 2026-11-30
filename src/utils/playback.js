@@ -231,6 +231,9 @@ async function ensurePlayer(client, {
     );
     let player = existingPlayer;
     if (player) {
+        if (typeof player.autoplayEnabled !== "boolean") {
+            player.autoplayEnabled = false;
+        }
         if (restoringSession) player._restoringSession = true;
         player.volume = volume;
         if (textChannelId) {
@@ -270,6 +273,7 @@ async function ensurePlayer(client, {
         deaf: true,
     });
     if (restoringSession) player._restoringSession = true;
+    player.autoplayEnabled = false;
     player.volume = volume;
     if (textChannelId) {
         player.assignedTextChannel = textChannelId;

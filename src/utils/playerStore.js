@@ -1,12 +1,11 @@
 /**
  * Per-guild data store for euphire
- * Stores: player message, loop/autoplay/volume settings
+ * Stores: player message, loop/volume settings
  */
 class GuildData {
     constructor() {
         this.playerMessageId = null;
         this.playerChannelId = null;
-        this.autoplay = false;
         this.loop = "none"; // "none" | "track" | "queue"
         this.volume = 75;
         this.shuffle = false;

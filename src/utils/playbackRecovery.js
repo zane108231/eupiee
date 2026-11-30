@@ -294,6 +294,8 @@ async function writePlayerSnapshot(client, player) {
         queue,
         loopQueueRepeat,
         loopMode: normalizeLoopMode(player.loop),
+        autoplayEnabled: Boolean(player.autoplayEnabled),
+        autoplayRequesterId: player.autoplayRequesterId || null,
         positionMs: Math.max(
             0,
             Number(
@@ -588,6 +590,8 @@ async function prepareSnapshot(client, snapshot) {
     player.setLoop(
         normalizeLoopMode(snapshot.loopMode ?? guildData.loop)
     );
+    player.autoplayEnabled = Boolean(snapshot.autoplayEnabled);
+    player.autoplayRequesterId = snapshot.autoplayRequesterId || null;
     player.queue.clear();
     player._queueLoopRepeatTracks = [];
 

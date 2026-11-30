@@ -952,8 +952,8 @@ function setupPlayerHandler(client) {
                 return;
             }
 
-            // Autoplay check: if autoplay is enabled, generate and play recommendation
-            if (!queueWasCleared && guildData.autoplay) {
+            // Autoplay is scoped to this player session.
+            if (!queueWasCleared && player.autoplayEnabled) {
                 const { handleAutoplay } = require("../utils/autoplay");
                 const autoplayStarted = await handleAutoplay(client, player, guildData, resolveAssignedChannel);
                 if (autoplayStarted) {

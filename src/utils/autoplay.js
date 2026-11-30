@@ -1,4 +1,5 @@
 const { startIfIdle } = require("./playback");
+const { getDB, isDBConnected } = require("./database");
 
 const API_KEY = process.env.LASTFM_API_KEY;
 
@@ -82,42 +83,92 @@ async function getRecommendations(artist, title, recentTitles = [], recentArtist
     return candidates;
 }
 
+function getTrackInfo(track) {
+    if (track?.info?.title) return track.info;
+    if (!track?.title) return null;
+
+    return {
+        title: track.title,
+        author: track.author || "",
+        uri: track.uri || null,
+    };
+}
+
+async function getRequesterRecentTrack(userId) {
+    if (!userId || !isDBConnected()) return null;
+
+    try {
+        const recent = await getDB()
+            .collection("recentTracks")
+            .findOne({ userId: String(userId) });
+        const tracks = recent?.tracks;
+        const lastTrack = Array.isArray(tracks) ? tracks[tracks.length - 1] : null;
+        const info = getTrackInfo(lastTrack);
+        return info ? { ...lastTrack, info } : null;
+    } catch (error) {
+        console.error(
+            `[euphire] Could not load autoplay history for user ${userId}:`,
+            error.message
+        );
+        return null;
+    }
+}
+
+async function getUnseededTrack(client, guildId) {
+    try {
+        const result = await client.riffy.resolve({
+            query: "popular songs",
+            source: "spsearch",
+            requester: client.user,
+        });
+        const tracks = result?.tracks || [];
+        if (tracks.length === 0) return null;
+
+        const candidates = tracks.slice(0, Math.min(tracks.length, 10));
+        return candidates[Math.floor(Math.random() * candidates.length)];
+    } catch (error) {
+        console.error(
+            `[euphire] Could not find a starting track for autoplay in guild ${guildId}:`,
+            error.message
+        );
+        return null;
+    }
+}
+
 /**
  * Trigger autoplay when queue ends.
  * Enqueues a diverse recommended track and starts playback without an extra announcement embed.
  * The standard "Started playing" player UI will naturally display on trackStart.
  */
 async function handleAutoplay(client, player, guildData) {
-    if (!guildData?.autoplay) return false;
+    if (!player?.autoplayEnabled) return false;
     if (!player || !player.voiceChannel) return false;
 
     console.log(`[euphire] Autoplay triggered for guild ${player.guildId}`);
 
-    // Determine the last played track
-    const lastTrack =
-        player.previous ||
-        player.current ||
-        (Array.isArray(guildData.previousTracks) && guildData.previousTracks.length > 0
-            ? guildData.previousTracks[guildData.previousTracks.length - 1]
-            : null);
-
-    if (!lastTrack?.info) {
-        console.log("[euphire] Autoplay: no previous track found to generate recommendations from");
-        return false;
-    }
+    const lastTrack = [
+        player.previous,
+        player.current,
+    ]
+        .map((track) => {
+            const info = getTrackInfo(track);
+            return info ? { ...track, info } : null;
+        })
+        .find(Boolean) ||
+        (await getRequesterRecentTrack(player.autoplayRequesterId));
 
     const recentTitles = (guildData.previousTracks || [])
         .map((t) => t.info?.title || t.title)
         .filter(Boolean);
-    if (lastTrack.info.title) recentTitles.push(lastTrack.info.title);
 
     const recentArtists = (guildData.previousTracks || [])
         .map((t) => t.info?.author || t.author)
         .filter(Boolean);
-    if (lastTrack.info.author) recentArtists.push(lastTrack.info.author);
 
-    let artist = lastTrack.info.author || "";
-    let title = lastTrack.info.title || "";
+    let artist = lastTrack?.info?.author || "";
+    let title = lastTrack?.info?.title || "";
+    if (title) recentTitles.push(title);
+    if (artist) recentArtists.push(artist);
 
     if ((!artist || artist === "Unknown" || artist.includes("- Topic")) && title.includes(" - ")) {
         const parts = title.split(" - ");
@@ -126,7 +177,9 @@ async function handleAutoplay(client, player, guildData) {
     }
 
     const lowerCurrentArtist = artist.toLowerCase().trim();
-    const candidates = await getRecommendations(artist, title, recentTitles, recentArtists);
+    const candidates = lastTrack
+        ? await getRecommendations(artist, title, recentTitles, recentArtists)
+        : [];
 
     let chosenTrack = null;
 
@@ -172,7 +225,16 @@ async function handleAutoplay(client, player, guildData) {
                 );
                 if (found) chosenTrack = found;
             }
-        } catch {}
+        } catch (error) {
+            console.error(
+                `[euphire] Autoplay radio search failed for "${artist}":`,
+                error.message
+            );
+        }
+    }
+
+    if (!chosenTrack && (!lastTrack || !artist)) {
+        chosenTrack = await getUnseededTrack(client, player.guildId);
     }
 
     if (!chosenTrack) {
@@ -192,7 +254,22 @@ async function handleAutoplay(client, player, guildData) {
     return true;
 }
 
+async function startAutoplayIfIdle(client, player, guildData) {
+    if (
+        !player?.autoplayEnabled ||
+        !player.voiceChannel ||
+        player.playing ||
+        player.paused ||
+        player.queue?.length
+    ) {
+        return false;
+    }
+
+    return handleAutoplay(client, player, guildData);
+}
+
 module.exports = {
     getRecommendations,
     handleAutoplay,
+    startAutoplayIfIdle,
 };
