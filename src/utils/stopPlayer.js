@@ -1,6 +1,10 @@
 const { endSession } = require("./mongoStats");
 const { removeSavedSession } = require("./playbackRecovery");
-const { markIntentionalDisconnect } = require("./playback");
+const {
+    markIntentionalDisconnect,
+    clearPlayerPauseTimeout,
+    clearPlayerIdleTimeout,
+} = require("./playback");
 
 function initiatePlayerStop(player) {
     const sessionId = player.currentSessionId;
@@ -11,10 +15,8 @@ function initiatePlayerStop(player) {
     player.leaveAfterQueueEnd = false;
     player._stoppingPlayer = true;
     player.queue?.clear?.();
-    if (player.idleTimeout) {
-        clearTimeout(player.idleTimeout);
-        player.idleTimeout = null;
-    }
+    clearPlayerPauseTimeout(player);
+    clearPlayerIdleTimeout(player, null);
 
     try {
         player.stop?.();

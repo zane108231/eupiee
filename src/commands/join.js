@@ -13,12 +13,6 @@ function createSummonedEmbed() {
         .setDescription("I have been summoned");
 }
 
-function createAlreadyHereEmbed() {
-    return new EmbedBuilder()
-        .setColor(0xed4245)
-        .setDescription("I am already here 👋");
-}
-
 module.exports = {
     aliases: ["summon"],
     data: new SlashCommandBuilder()
@@ -44,7 +38,7 @@ module.exports = {
             const occupied = getOccupiedVoiceChannel(targetGuild, c);
             if (occupied?.id === voiceChannelId) {
                 return interaction.reply({
-                    embeds: [createAlreadyHereEmbed()],
+                    embeds: [createSummonedEmbed()],
                     flags: MessageFlags.Ephemeral,
                 });
             }
@@ -56,7 +50,7 @@ module.exports = {
         );
         if (existingOwner) {
             return interaction.reply({
-                embeds: [createAlreadyHereEmbed()],
+                embeds: [createSummonedEmbed()],
                 flags: MessageFlags.Ephemeral,
             });
         }

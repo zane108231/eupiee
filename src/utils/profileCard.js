@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
 const { getProfileTrackTitle } = require('./search');
+const { getChristmasProfileEnabled } = require('./profileCardTheme');
 
 // ============================================================
 // EUPHIE PLAYCARD
@@ -683,6 +684,123 @@ function drawRows(ctx, c, rows, labelFn, timeFn, labelColor = C.muted) {
 // MAIN PROFILE CARD GENERATOR
 // ============================================================
 
+function drawChristmasSnowflake(ctx, x, y, radius, alpha) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.strokeStyle = `rgba(230, 242, 255, ${alpha})`;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+
+    for (let arm = 0; arm < 6; arm += 1) {
+        ctx.save();
+        ctx.rotate((Math.PI / 3) * arm);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, -radius);
+        ctx.moveTo(0, -radius * 0.62);
+        ctx.lineTo(-radius * 0.2, -radius * 0.82);
+        ctx.moveTo(0, -radius * 0.62);
+        ctx.lineTo(radius * 0.2, -radius * 0.82);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    ctx.restore();
+}
+
+function drawChristmasProfileDecorations(ctx) {
+    [
+        [25, 35, 10, 0.55],
+        [715, 82, 8, 0.42],
+        [994, 90, 11, 0.48],
+        [24, 215, 8, 0.38],
+        [997, 218, 9, 0.4],
+        [18, 435, 9, 0.42],
+        [1004, 438, 8, 0.4],
+        [18, 674, 10, 0.45],
+        [1005, 676, 10, 0.42],
+    ].forEach(([x, y, radius, alpha]) =>
+        drawChristmasSnowflake(ctx, x, y, radius, alpha)
+    );
+
+    ctx.save();
+    ctx.translate(108, 61);
+    ctx.rotate(-0.26);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(-38, 3);
+    ctx.quadraticCurveTo(-24, -23, -8, -36);
+    ctx.quadraticCurveTo(6, -47, 21, -32);
+    ctx.lineTo(38, 3);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#c92f3b';
+    ctx.strokeStyle = '#74212a';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-39, 0);
+    ctx.quadraticCurveTo(-27, -20, -9, -35);
+    ctx.quadraticCurveTo(5, -46, 19, -31);
+    ctx.quadraticCurveTo(31, -17, 38, 0);
+    ctx.quadraticCurveTo(3, -9, -39, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#e04a54';
+    ctx.beginPath();
+    ctx.moveTo(-22, -18);
+    ctx.quadraticCurveTo(-7, -36, 3, -38);
+    ctx.quadraticCurveTo(12, -38, 18, -28);
+    ctx.quadraticCurveTo(0, -31, -22, -18);
+    ctx.fill();
+
+    ctx.fillStyle = '#f6f1e7';
+    ctx.strokeStyle = '#c8c0b4';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-40, -1);
+    ctx.quadraticCurveTo(-2, -13, 39, -1);
+    ctx.lineTo(37, 7);
+    ctx.quadraticCurveTo(1, -3, -38, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fffaf0';
+    for (let x = -31; x <= 30; x += 12) {
+        ctx.beginPath();
+        ctx.arc(x, 4 - Math.abs(x) * 0.025, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    ctx.strokeStyle = 'rgba(158, 149, 137, 0.8)';
+    ctx.lineWidth = 0.9;
+    for (const x of [-25, -13, -1, 11, 23]) {
+        ctx.beginPath();
+        ctx.moveTo(x, -Math.abs(x) * 0.025);
+        ctx.lineTo(x + 1, 5 - Math.abs(x) * 0.025);
+        ctx.stroke();
+    }
+
+    ctx.fillStyle = '#fffaf0';
+    ctx.strokeStyle = '#c8c0b4';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(-10, -38, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e5ded2';
+    ctx.beginPath();
+    ctx.arc(-12, -39, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+}
+
 async function generateProfileCard(
     user,
     stats,
@@ -864,6 +982,10 @@ async function generateProfileCard(
         track => formatDuration(track.listeningMs),
         statsLabelColor
     );
+
+    if (await getChristmasProfileEnabled()) {
+        drawChristmasProfileDecorations(ctx);
+    }
 
     return canvas.toBuffer('image/png');
 }

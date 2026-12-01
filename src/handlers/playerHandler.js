@@ -12,7 +12,9 @@ const {
     markPlayerIdle,
     markIntentionalDisconnect,
     clearPlayerIdleTimeout,
+    clearPlayerPauseTimeout,
     setPlayerIdleTimeout,
+    markPlayerPositionUpdated,
 } = require("../utils/playback");
 const { getHumanVoiceMembers } = require("../utils/voiceMembers");
 const { resetSessionPermissions } = require("../utils/permissions");
@@ -393,6 +395,10 @@ function setupPlayerHandler(client) {
         return;
     }
 
+    client.riffy.on("playerUpdate", (player) => {
+        markPlayerPositionUpdated(player);
+    });
+
     // Initialize statistics database
     (async () => {
         try {
@@ -494,6 +500,8 @@ function setupPlayerHandler(client) {
                 return;
             }
 
+            markPlayerPositionUpdated(player, 0);
+
             // Check if the voice channel still exists
             const channel = client.channels.cache.get(player.voiceChannel);
             if (!channel) {
@@ -523,6 +531,7 @@ function setupPlayerHandler(client) {
             guildData.cannotSendPlayer = false;
             player.skipVotes = new Set();
             clearPlayerIdleTimeout(player, guildData, true);
+            clearPlayerPauseTimeout(player);
 
             // Fallback: if previous track session was still open (e.g. trackEnd didn't fire), commit it naturally now!
             if (player.currentSessionId) {

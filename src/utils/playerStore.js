@@ -15,6 +15,9 @@ class GuildData {
         this.queuePages = new Map(); // per-user queue page state
         this.updateInterval = null; // 30s musicard auto-update timer
         this.idleTimeout = null; // 3min disconnect timeout
+        this._idleTimeoutExpiresAt = null;
+        this._pauseTimeout = null;
+        this._pauseTimeoutExpiresAt = null;
         this.voiceStateTimeout = null; // voice channel monitoring timeout
         this.wasPaused = false; // track if music was paused due to empty channel
         this.recreatingPlayer = false; // skip disconnect cleanup while replacing a stale node player

@@ -1,6 +1,7 @@
 const { SlashCommandBuilder, MessageFlags, ContainerBuilder, TextDisplayBuilder } = require("discord.js");
 const { formatDuration } = require("../utils/components");
 const { requireMusicAction } = require("../utils/permissions");
+const { markPlayerPositionUpdated } = require("../utils/playback");
 
 module.exports = {
     aliases: ["rewind"],
@@ -60,6 +61,7 @@ module.exports = {
         }
 
         player.seek(ms);
+        markPlayerPositionUpdated(player, ms);
 
         const container = new ContainerBuilder();
         container.addTextDisplayComponents(

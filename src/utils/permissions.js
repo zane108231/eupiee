@@ -304,7 +304,7 @@ function isDj(member, player, guildData) {
 
     if (sessionVoiceChannelId) {
         const sessionDj = coordinator.getSessionDJ(sessionVoiceChannelId);
-        if (sessionDj && sessionDj === userId) return true;
+        if (sessionDj) return sessionDj === userId;
     }
 
     if (player?.requesterId && String(player.requesterId) === userId) {

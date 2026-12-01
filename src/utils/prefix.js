@@ -208,7 +208,8 @@ function createUsageHelpPayload(message, command, payload) {
     ) {
         helpInfo = detailedHelpInfo;
     }
-    const usageText = usages.map((usage) => `e!${usage}`).join("\n");
+    const prefix = getPrefix(message.guild?.id);
+    const usageText = usages.map((usage) => `${prefix}${usage}`).join("\n");
 
     const description =
         helpInfo?.desc ||

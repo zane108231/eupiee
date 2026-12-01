@@ -1,5 +1,6 @@
 const { SlashCommandBuilder, EmbedBuilder } = require("discord.js");
 const { requireMusicAction } = require("../utils/permissions");
+const { clearPlayerPauseTimeout } = require("../utils/playback");
 
 module.exports = {
     aliases: ["purge"],
@@ -33,6 +34,7 @@ module.exports = {
         delete player._queueLoopRepeatTracks;
 
         if (isPlaying) {
+            clearPlayerPauseTimeout(player);
             player._clearQueueRequested = true;
             player._clearQueueLoopMode = player.loop || "none";
             player.setLoop("none");

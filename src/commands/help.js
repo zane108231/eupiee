@@ -157,7 +157,7 @@ const HELP_PAGES = [
                     { name: "recently played", desc: "View your recently listened to tracks", usage: "recently played" },
                     { name: "queue information", desc: "Get information about the queue", usage: "queue information" },
                     { name: "session statistics", desc: "Get statistics for the current session", usage: "session statistics" },
-                    { name: "session information", desc: "Get information about the current session", usage: "session information" },
+                    { name: "session information", desc: "Get information about the current session", usage: "session information", aliases: ["sessioninfo"] },
                 ] },
         ],
     },
@@ -229,6 +229,12 @@ const HELP_PAGES = [
                 commands: [
                     { name: "join", desc: "Summon the bot into your current voice channel", usage: "join", aliases: ["summon"] },
                     { name: "leave", desc: "Disconnect the bot from the voice channel", usage: "leave", aliases: ["dc"] },
+                    {
+                        name: "transfer ownership",
+                        desc: "Transfer the session ownership to another member",
+                        usage: "transfer ownership <user>",
+                        aliases: ["transferownership", "to"],
+                    },
                     {
                         name: "permission",
                         desc: "Allow or deny individual music permissions for a user, role, or everyone",
@@ -380,6 +386,31 @@ function buildCommandDetailEmbed(commandName, prefix = "e!") {
             aliases: [],
         };
         foundCategory = "General";
+    }
+
+    if (foundCmd.name === "transfer ownership") {
+        const embed = new EmbedBuilder()
+            .setColor(0x5865f2)
+            .setTitle("Help for command: transfer ownership")
+            .setDescription("Transfer the session ownership to another member")
+            .addFields(
+                {
+                    name: "Usage",
+                    value: `\`\`\`${prefix}transfer ownership <user>\`\`\``,
+                    inline: false,
+                },
+                {
+                    name: "Example",
+                    value: "```transfer ownership @Joakim```",
+                    inline: false,
+                },
+                {
+                    name: "Aliases",
+                    value: "```transferownership       to```",
+                    inline: false,
+                }
+            );
+        return { embed, components: [] };
     }
 
     const description =

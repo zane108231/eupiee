@@ -17,7 +17,8 @@ const MUSIC_COMMANDS = new Set([
     "remove-current", "remove-keyword", "remove-duplicates", "song-info",
     "top-songs", "album-info", "artist-info", "searchlyrics", "save",
     "next-up", "upcoming", "requested", "recently-played", "queue-info",
-    "session-statistics", "session-information", "resume-session"
+    "session-statistics", "session-information", "resume-session",
+    "transfer-ownership"
 ]);
 
 /**
@@ -64,6 +65,28 @@ module.exports = {
                 botId !== (coordinator.primaryBotId || "euphie_main")
             ) {
                 return;
+            }
+            if (
+                isMusic &&
+                interaction.commandName !== "join" &&
+                voiceChannelId &&
+                !coordinator.resolveSessionOwner(
+                    voiceChannelId,
+                    interaction.guild
+                ) &&
+                coordinator.getUserSessionInGuild(
+                    interaction.user.id,
+                    guildId,
+                    voiceChannelId
+                )
+            ) {
+                const {
+                    createOwnedSessionElsewherePayload,
+                } = require("../utils/components");
+                return interaction.reply({
+                    ...createOwnedSessionElsewherePayload(),
+                    flags: MessageFlags.Ephemeral,
+                });
             }
             if (
                 !command.primaryOnly &&

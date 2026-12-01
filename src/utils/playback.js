@@ -6,6 +6,7 @@ const { getHumanVoiceMembers } = require("./voiceMembers");
 
 const intentionalDisconnects = new Map();
 const INTENTIONAL_DISCONNECT_TTL_MS = 30_000;
+const PAUSED_PLAYER_TIMEOUT_MS = 20 * 60 * 1000;
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -283,7 +284,12 @@ async function ensurePlayer(client, {
     }
     if (requesterId) {
         player.requesterId = requesterId;
-        if (voiceChannelId) coordinator.setSessionDJ(voiceChannelId, requesterId);
+        if (
+            voiceChannelId &&
+            !coordinator.getSessionDJ(voiceChannelId)
+        ) {
+            coordinator.setSessionDJ(voiceChannelId, requesterId);
+        }
     }
     installPlayerPersistence(client, player);
     return player;
@@ -346,7 +352,101 @@ function clearPlayerIdleTimeout(player, guildData, preserveEmpty = false) {
         if (player.idleTimeout) clearTimeout(player.idleTimeout);
         player.idleTimeout = null;
         player._idleTimeoutReason = null;
+        player._idleTimeoutExpiresAt = null;
     }
+}
+
+function clearPlayerPauseTimeout(player) {
+    if (!player) return;
+    if (player._pauseTimeout) clearTimeout(player._pauseTimeout);
+    player._pauseTimeout = null;
+    player._pauseTimeoutExpiresAt = null;
+}
+
+function markPlayerPositionUpdated(player, position) {
+    if (!player) return;
+    const positionMs = Number(position);
+    if (Number.isFinite(positionMs)) {
+        player.position = Math.max(0, positionMs);
+    }
+    player._positionUpdatedAt = Date.now();
+}
+
+function getLivePlayerPosition(player, now = Date.now()) {
+    if (!player) return 0;
+    const position = Math.max(0, Number(player.position) || 0);
+    if (
+        !player.playing ||
+        player.paused ||
+        !Number.isFinite(player._positionUpdatedAt)
+    ) {
+        return position;
+    }
+    return position + Math.max(0, now - player._positionUpdatedAt);
+}
+
+function setPlayerPauseTimeout(client, player) {
+    if (!client || !player) return;
+    clearPlayerPauseTimeout(player);
+    if (!player.paused) return;
+
+    player._pauseTimeoutExpiresAt = Date.now() + PAUSED_PLAYER_TIMEOUT_MS;
+    const timeout = setTimeout(async () => {
+        if (player._pauseTimeout !== timeout) return;
+        clearPlayerPauseTimeout(player);
+
+        const coordinator = require("./mongoCoordinator");
+        if (
+            !player.paused ||
+            client.riffy?.players?.get(player.guildId) !== player ||
+            coordinator.getSessionOwner(player.voiceChannel) !== client.botId
+        ) {
+            return;
+        }
+
+        try {
+            const { initiatePlayerStop, finishPlayerStop } = require("./stopPlayer");
+            const stopSession = initiatePlayerStop(player);
+            await finishPlayerStop(
+                client,
+                player,
+                player.guildId,
+                "20-minute pause timeout",
+                stopSession
+            );
+            await coordinator.releaseBot(player.voiceChannel, client.botId);
+
+            const channelId =
+                player.assignedTextChannel ||
+                player.textChannel ||
+                player.playerChannelId ||
+                coordinator.getSessionChannel(player.voiceChannel);
+            const textChannel = channelId
+                ? client.channels.cache.get(channelId) ||
+                  (await client.channels.fetch(channelId).catch((error) => {
+                      console.error(
+                          `[euphire] Could not fetch pause-timeout notice channel ${channelId}:`,
+                          error.message
+                      );
+                      return null;
+                  }))
+                : null;
+            if (textChannel) {
+                await textChannel.send({
+                    content:
+                        "I left the voice channel after playback was paused for 20 minutes.",
+                    allowedMentions: { parse: [] },
+                });
+            }
+        } catch (error) {
+            console.error(
+                `[euphire] Failed to leave after the 20-minute pause timeout in guild ${player.guildId}:`,
+                error
+            );
+        }
+    }, PAUSED_PLAYER_TIMEOUT_MS);
+    timeout.unref?.();
+    player._pauseTimeout = timeout;
 }
 
 function setPlayerIdleTimeout(client, player, guildData, reason = "idle") {
@@ -361,10 +461,12 @@ function setPlayerIdleTimeout(client, player, guildData, reason = "idle") {
     console.log(`[euphire] Setting 3-minute idle timeout (${reason}) for bot ${client.botId} in VC ${player.voiceChannel}`);
 
     player._idleTimeoutReason = reason;
+    player._idleTimeoutExpiresAt = Date.now() + 3 * 60 * 1000;
     player.idleTimeout = setTimeout(async () => {
         const clearScheduledTimeout = () => {
             player.idleTimeout = null;
             player._idleTimeoutReason = null;
+            player._idleTimeoutExpiresAt = null;
         };
 
         // If track is playing or queue is not empty, do not leave (unless empty VC reason)
@@ -506,6 +608,10 @@ module.exports = {
     setVolumeSafe,
     setPlayerIdleTimeout,
     clearPlayerIdleTimeout,
+    setPlayerPauseTimeout,
+    clearPlayerPauseTimeout,
+    markPlayerPositionUpdated,
+    getLivePlayerPosition,
     waitForNode,
     getOccupiedVoiceChannel,
     replyNoBotsAvailable,

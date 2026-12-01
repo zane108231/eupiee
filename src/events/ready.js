@@ -144,6 +144,7 @@ module.exports = {
                     require("../commands/cancel-resumes").data.toJSON(),
                     require("../commands/testjockie").data.toJSON(),
                     require("../commands/testbot").data.toJSON(),
+                    require("../commands/christmasprofile").data.toJSON(),
                     ...require("../commands/model").commands.map((command) => command.data.toJSON()),
                 ]
                 : [];
@@ -161,7 +162,7 @@ module.exports = {
             }
             console.log(
                 commands.length
-                    ? "[euphire] Registered developer commands including /testbot; retained its server-specific test command and cleared other server-specific commands."
+                    ? "[euphire] Registered developer commands including /testbot and /christmasprofile; retained its server-specific test command and cleared other server-specific commands."
                     : "[euphire] Cleared global and server-specific slash commands for this secondary bot."
             );
         } catch (error) {

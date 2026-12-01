@@ -1,4 +1,4 @@
-const { MessageFlags, AttachmentBuilder } = require("discord.js");
+const { MessageFlags, AttachmentBuilder, EmbedBuilder } = require("discord.js");
 const { getGuildData, saveGuildData, clearUpdateInterval } = require("../utils/mongoGuildData");
 const { createNowPlayingContainer, createQueueContainer } = require("../utils/components");
 const { generateMusicCard } = require("../utils/musicard");
@@ -8,6 +8,10 @@ const {
     startIfIdle,
     setVolumeSafe,
     markIntentionalDisconnect,
+    clearPlayerPauseTimeout,
+    setPlayerPauseTimeout,
+    markPlayerPositionUpdated,
+    getLivePlayerPosition,
 } = require("../utils/playback");
 const { persistPlayer } = require("../utils/playbackRecovery");
 const { endSession, startSession, addSessionParticipant } = require("../utils/mongoStats");
@@ -28,12 +32,36 @@ async function handleButtonInteraction(client, interaction) {
         return;
     }
 
+    if (interaction.customId === "session_join_info") {
+        const embed = new EmbedBuilder()
+            .setColor(0x2b2d31)
+            .setDescription(
+                "Use `e!join` or `/join` while you are in the voice channel where you want Euphie to join."
+            );
+        return interaction.reply({
+            embeds: [embed],
+            flags: MessageFlags.Ephemeral,
+        });
+    }
+
     if (interaction.customId?.startsWith("prefix_usage_help:")) {
         const commandName = decodeURIComponent(
             interaction.customId.slice("prefix_usage_help:".length)
         );
+        const prefix = require("../utils/prefixStore").getPrefix(
+            interaction.guildId || interaction.guild?.id
+        );
         const { embed, components } = require("../commands/help")
-            .buildCommandDetailEmbed(commandName, "e!");
+            .buildCommandDetailEmbed(commandName, prefix);
+        if (
+            commandName.toLowerCase().replace(/[-_]/g, " ").trim() ===
+            "transfer ownership"
+        ) {
+            return interaction.reply({
+                embeds: [embed],
+                flags: MessageFlags.Ephemeral,
+            });
+        }
         await interaction.update({
             embeds: [embed],
             components,
@@ -411,7 +439,10 @@ async function handleButtonInteraction(client, interaction) {
         case "pause_resume": {
             if (player.paused) {
                 // Resuming - start new session
-                player.pause(false);
+                const currentPosition = getLivePlayerPosition(player);
+                await player.pause(false);
+                markPlayerPositionUpdated(player, currentPosition);
+                clearPlayerPauseTimeout(player);
                 try {
                     const requester = player.current?.info?.requester;
                     const userId = requester?.id || (typeof requester === "string" ? requester : null);
@@ -453,18 +484,21 @@ async function handleButtonInteraction(client, interaction) {
                 }
             } else {
                 // Pausing - commit time listened so far
+                const currentPosition = getLivePlayerPosition(player);
                 try {
                     const sessionId = player.currentSessionId;
                     if (sessionId) {
                         console.log("[euphire] pause button: ending session (manual pause)");
-                        const listenedMs = player.position || (player.sessionStartedAt ? Date.now() - player.sessionStartedAt : 0);
+                        const listenedMs = currentPosition || (player.sessionStartedAt ? Date.now() - player.sessionStartedAt : 0);
                         await endSession(sessionId, false, listenedMs);
                         player.currentSessionId = null;
                     }
                 } catch (err) {
                     console.error("[euphire] Failed to end stats session on pause:", err.message);
                 }
-                player.pause(true);
+                await player.pause(true);
+                markPlayerPositionUpdated(player, currentPosition);
+                setPlayerPauseTimeout(client, player);
             }
             needsVisualUpdate = true;
             break;

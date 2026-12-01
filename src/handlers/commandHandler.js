@@ -1,7 +1,10 @@
 const fs = require("fs");
 const path = require("path");
 const { Collection } = require("discord.js");
-const { createErrorEmbed } = require("../utils/components");
+const {
+    createErrorEmbed,
+    createOwnedSessionElsewherePayload,
+} = require("../utils/components");
 const { PREFIX, createPrefixInteraction } = require("../utils/prefix");
 const { getPrefix, getAllValidPrefixes } = require("../utils/prefixStore");
 const coordinator = require("../utils/mongoCoordinator");
@@ -62,7 +65,7 @@ const MUSIC_COMMANDS = new Set([
     "remove-duplicates", "song-info", "top-songs", "album-info",
     "artist-info", "searchlyrics", "save", "next-up", "upcoming",
     "requested", "recently-played", "queue-info", "session-statistics",
-    "session-information", "resume-session"
+    "session-information", "resume-session", "transfer-ownership"
 ]);
 
 /**
@@ -215,6 +218,29 @@ async function handlePrefixCommand(client, message) {
         return true;
     }
     if (command?.slashOnly) return true;
+
+    if (
+        command &&
+        isMusicCommand(command.data.name) &&
+        command.data.name !== "join" &&
+        voiceChannelId &&
+        !coordinator.resolveSessionOwner(voiceChannelId, message.guild) &&
+        coordinator.getUserSessionInGuild(
+            message.author.id,
+            guildId,
+            voiceChannelId
+        )
+    ) {
+        if (botId === coordinator.getFirstBotInGuild(guildId)) {
+            const interaction = createPrefixInteraction(
+                message,
+                command,
+                args
+            );
+            await interaction.reply(createOwnedSessionElsewherePayload());
+        }
+        return true;
+    }
 
     const shouldHandle = command?.primaryOnly
         ? true

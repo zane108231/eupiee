@@ -2,7 +2,11 @@ const { EmbedBuilder, PermissionFlagsBits } = require("discord.js");
 const { Track } = require("riffy/build/structures/Track");
 const config = require("../../config");
 const { getDB } = require("./database");
-const { waitForNode } = require("./playback");
+const {
+    waitForNode,
+    clearPlayerPauseTimeout,
+    markPlayerPositionUpdated,
+} = require("./playback");
 const coordinator = require("./mongoCoordinator");
 const { getGuildData } = require("./mongoGuildData");
 
@@ -936,7 +940,10 @@ async function resumeGuildSession(guildId, userId, voiceChannelId = null) {
         return existingPlayer;
     }
     if (existingPlayer?.paused) {
+        const position = existingPlayer.position;
         await existingPlayer.pause(false);
+        markPlayerPositionUpdated(existingPlayer, position);
+        clearPlayerPauseTimeout(existingPlayer);
         await persistPlayer(client, existingPlayer);
         return existingPlayer;
     }
@@ -955,6 +962,7 @@ async function resumeGuildSession(guildId, userId, voiceChannelId = null) {
     const pendingSnapshot = player._pendingResumeSnapshot || snapshot;
     clearResumeTimeout(player);
     await player.play();
+    markPlayerPositionUpdated(player, player.position);
     if (
         player._cancelPendingResume ||
         player._pendingResumeSnapshot !== pendingSnapshot ||
@@ -970,12 +978,12 @@ async function resumeGuildSession(guildId, userId, voiceChannelId = null) {
     ) {
         const trackLength = Number(player.current.info.length);
         if (trackLength > 0) {
-            player.seek(
-                Math.min(
-                    pendingSnapshot.positionMs,
-                    Math.max(0, trackLength - 1000)
-                )
+            const position = Math.min(
+                pendingSnapshot.positionMs,
+                Math.max(0, trackLength - 1000)
             );
+            player.seek(position);
+            markPlayerPositionUpdated(player, position);
         }
     }
 

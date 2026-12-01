@@ -117,7 +117,10 @@ class MongoCoordinator {
 
         await db.collection('sessions').updateOne(
             { voiceChannelId },
-            { $set: updateDoc },
+            {
+                $set: updateDoc,
+                $setOnInsert: { createdAt: Date.now() }
+            },
             { upsert: true }
         );
     }
@@ -138,9 +141,82 @@ class MongoCoordinator {
         this.updateStatusBoard(this.sessionGuilds.get(voiceChannelId));
     }
 
+    async transferSessionDJ(voiceChannelId, userId) {
+        const botId = this.sessionOwners.get(voiceChannelId);
+        if (!voiceChannelId || !userId || !botId) {
+            throw new Error("Cannot transfer ownership without an active session.");
+        }
+
+        const guildId = this.sessionGuilds.get(voiceChannelId);
+        const channelId = this.sessionChannels.get(voiceChannelId);
+        const update = {
+            userId: String(userId),
+            updatedAt: Date.now()
+        };
+        if (guildId) update.guildId = String(guildId);
+        if (channelId) update.channelId = String(channelId);
+
+        await getDB().collection('sessions').updateOne(
+            { voiceChannelId },
+            {
+                $set: update,
+                $setOnInsert: {
+                    voiceChannelId,
+                    botId,
+                    createdAt: Date.now()
+                }
+            },
+            { upsert: true }
+        );
+
+        this.setSessionDJ(voiceChannelId, userId);
+        return true;
+    }
+
     getSessionDJ(voiceChannelId) {
         if (!voiceChannelId) return null;
         return this.sessionDJs.get(voiceChannelId) || null;
+    }
+
+    getUserSessionInGuild(userId, guildId, excludeVoiceChannelId = null) {
+        const targetUserId = String(userId || "");
+        const targetGuildId = String(guildId || "");
+        if (!targetUserId || !targetGuildId) return null;
+
+        for (const [voiceChannelId, sessionDJ] of this.sessionDJs) {
+            if (
+                sessionDJ !== targetUserId ||
+                voiceChannelId === excludeVoiceChannelId
+            ) {
+                continue;
+            }
+
+            const botId = this.sessionOwners.get(voiceChannelId);
+            if (!botId) continue;
+
+            let sessionGuildId = this.sessionGuilds.get(voiceChannelId);
+            if (!sessionGuildId) {
+                const client = this.getClient(botId);
+                sessionGuildId =
+                    client?.channels?.cache?.get(voiceChannelId)?.guildId ||
+                    client?.guilds?.cache?.find((guild) =>
+                        guild.channels.cache.has(voiceChannelId)
+                    )?.id;
+            }
+            if (String(sessionGuildId || "") !== targetGuildId) continue;
+
+            const client = this.getClient(botId);
+            const guild = client?.guilds?.cache?.get(targetGuildId);
+            if (
+                guild &&
+                this.resolveSessionOwner(voiceChannelId, guild) === botId &&
+                this.getSessionDJ(voiceChannelId) === targetUserId
+            ) {
+                return { botId, voiceChannelId };
+            }
+        }
+
+        return null;
     }
 
     setSessionChannel(voiceChannelId, channelId) {

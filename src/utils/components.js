@@ -40,40 +40,50 @@ function safeArtworkUrl(track) {
     return url;
 }
 
+const SPOTIFY_EMOJI_NAME = "spotifyy";
 const SPOTIFY_EMOJIS = {
-    euphie_main: "1570100783452782712",
-    euphie_1: "1570100843456233533",
-    euphie_2: "1570100881611956315",
-    euphie_3: "1570100941829578752",
+    euphie_main: "1577304720496791685",
+    euphie_1: "1577326588801061076",
+    euphie_2: "1577326655926444103",
+    euphie_3: "1577326703686983812",
+    euphie_4: "1577326783064449095",
 };
 
 const BOT_USER_IDS = {
-    "1561215064613068810": "1570100783452782712", // Euphie
-    "1561221189970567380": "1570100843456233533", // Euphie (1)
-    "1561215584358895758": "1570100881611956315", // Euphie (2)
+    "1561215064613068810": "1577304720496791685", // Euphie
+    "1561221189970567380": "1577326588801061076", // Euphie (1)
+    "1561215584358895758": "1577326655926444103", // Euphie (2)
 };
+
+function formatSpotifyEmoji(id) {
+    return `<:${SPOTIFY_EMOJI_NAME}:${id}>`;
+}
 
 function getSpotifyEmoji(client = null, player = null) {
     // 1. Try application emoji cache
     if (client?.application?.emojis?.cache) {
-        const appEmoji = client.application.emojis.cache.find((e) => e.name === "spotify");
-        if (appEmoji) return `<:spotify:${appEmoji.id}>`;
+        const appEmoji = client.application.emojis.cache.find(
+            (emoji) => emoji.name === SPOTIFY_EMOJI_NAME
+        );
+        if (appEmoji) return formatSpotifyEmoji(appEmoji.id);
     }
 
     // 2. Try guild emojis
     if (client?.emojis?.cache) {
-        const guildEmoji = client.emojis.cache.find((e) => e.name === "spotify");
-        if (guildEmoji) return `<:spotify:${guildEmoji.id}>`;
+        const guildEmoji = client.emojis.cache.find(
+            (emoji) => emoji.name === SPOTIFY_EMOJI_NAME
+        );
+        if (guildEmoji) return formatSpotifyEmoji(guildEmoji.id);
     }
 
     // 3. Fallback by client.botId
     if (client?.botId && SPOTIFY_EMOJIS[client.botId]) {
-        return `<:spotify:${SPOTIFY_EMOJIS[client.botId]}>`;
+        return formatSpotifyEmoji(SPOTIFY_EMOJIS[client.botId]);
     }
 
     // 4. Fallback by client.user.id
     if (client?.user?.id && BOT_USER_IDS[client.user.id]) {
-        return `<:spotify:${BOT_USER_IDS[client.user.id]}>`;
+        return formatSpotifyEmoji(BOT_USER_IDS[client.user.id]);
     }
 
     // 5. Try player session owner from coordinator
@@ -82,18 +92,18 @@ function getSpotifyEmoji(client = null, player = null) {
             const coordinator = require("./mongoCoordinator");
             const sessionOwner = coordinator.getSessionOwner(player.voiceChannel);
             if (sessionOwner && SPOTIFY_EMOJIS[sessionOwner]) {
-                return `<:spotify:${SPOTIFY_EMOJIS[sessionOwner]}>`;
+                return formatSpotifyEmoji(SPOTIFY_EMOJIS[sessionOwner]);
             }
         } catch (_) {}
     }
 
     // Default to Euphie Main
-    return `<:spotify:${SPOTIFY_EMOJIS.euphie_main}>`;
+    return formatSpotifyEmoji(SPOTIFY_EMOJIS.euphie_main);
 }
 
 /**
  * Create the "Now Playing" container using Components V2
- * Format for .fmbot scrobbling: "<:spotify:emoji> Started playing [Song Title by Artist](Spotify URL)"
+ * Format for .fmbot scrobbling: "<:spotifyy:emoji> Started playing [Song Title by Artist](Spotify URL)"
  * No image, just the embed message
  */
 function createNowPlayingContainer(track, player, guildData, musicardBuffer, client = null) {
@@ -144,6 +154,23 @@ function createErrorEmbed(description) {
     return new EmbedBuilder()
         .setColor(0xed4245)
         .setDescription(description);
+}
+
+function createOwnedSessionElsewherePayload() {
+    const embed = new EmbedBuilder()
+        .setColor(0xed4245)
+        .setDescription(
+            "You already own a session in Euphie, use the join command if you want it here instead!"
+        );
+    const button = new ButtonBuilder()
+        .setCustomId("session_join_info")
+        .setLabel("Info")
+        .setStyle(ButtonStyle.Secondary);
+
+    return {
+        embeds: [embed],
+        components: [new ActionRowBuilder().addComponents(button)],
+    };
 }
 
 /**
@@ -269,6 +296,7 @@ module.exports = {
     createNowPlayingContainer,
     createCouldNotPlayEmbed,
     createErrorEmbed,
+    createOwnedSessionElsewherePayload,
     getCouldNotPlayDescription,
     createQueueContainer,
     formatDuration,

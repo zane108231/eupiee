@@ -7,7 +7,13 @@ const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
 const { getTopTracks, endSession } = require("../utils/mongoStats");
 const { getDB } = require("../utils/database");
 const coordinator = require("../utils/mongoCoordinator");
-const { startIfIdle } = require("../utils/playback");
+const {
+    startIfIdle,
+    clearPlayerPauseTimeout,
+    setPlayerPauseTimeout,
+    markPlayerPositionUpdated,
+    getLivePlayerPosition,
+} = require("../utils/playback");
 
 const COMMANDS = [
     ["pause", "Pause the current track", "pause"],
@@ -49,6 +55,7 @@ const COMMANDS = [
     ["queue-info", "Get information about the queue", "queue information"],
     ["session-statistics", "Get statistics for the current session", "session statistics"],
     ["session-information", "Get information about the current session", "session information"],
+    ["transfer-ownership", "Transfer the session ownership to another member", "transfer ownership"],
 ];
 
 const MULTI_WORD_ALIASES = [
@@ -79,6 +86,8 @@ const MULTI_WORD_ALIASES = [
     ["queue information", "queue-info"],
     ["session statistics", "session-statistics"],
     ["session information", "session-information"],
+    ["transfer ownership", "transfer-ownership"],
+    ["transferownership", "transfer-ownership"],
 ];
 
 function getValue(interaction) {
@@ -197,11 +206,14 @@ async function executeTrackState(action, interaction, client, player, value) {
             );
         }
 
-        const pausedPosition = Math.max(0, Number(player.position) || 0);
+        const pausedPosition = getLivePlayerPosition(player);
         await player.pause(shouldPause);
+        markPlayerPositionUpdated(player, pausedPosition);
         if (shouldPause) {
+            setPlayerPauseTimeout(client, player);
             player.pausedAtPosition = pausedPosition;
         } else {
+            clearPlayerPauseTimeout(player);
             delete player.pausedAtPosition;
         }
         await persistQueue(client, player);
@@ -234,6 +246,7 @@ async function executeTrackState(action, interaction, client, player, value) {
         return reply(interaction, `Position must be between 00:00 and ${formatDuration(length)}.`);
     }
     await player.seek(position);
+    markPlayerPositionUpdated(player, position);
     await persistQueue(interaction.client || {}, player);
     return reply(interaction, `Track position set to **${formatDuration(position)}**.`);
 }
@@ -266,6 +279,7 @@ async function executeQueueAction(action, interaction, client, player, value) {
     if (action === "restart-queue") {
         if (!player.current) return reply(interaction, "There is no current track to restart.");
         await player.seek(0);
+        markPlayerPositionUpdated(player, 0);
         await persistQueue(client, player);
         return reply(interaction, "The current track has been restarted.");
     }
@@ -560,11 +574,229 @@ async function executeInformation(action, interaction, client, player, value) {
             : "There is no active listening-statistics session.");
     }
     if (action === "session-information") {
-        const ownerId = coordinator.getSessionDJ(player.voiceChannel);
-        const channel = interaction.guild.channels?.cache?.get(player.voiceChannel);
-        return reply(interaction, `**Current session**\nVoice channel: ${channel ? `<#${channel.id}>` : "Unknown"}\nSession owner: ${ownerId ? `<@${ownerId}>` : "Unknown"}\nNow playing: ${current ? getTrackLink(current) : "Nothing"}\nQueue: **${tracks.length}** upcoming track(s)`);
+        return replySessionInformation(interaction, client, player);
     }
     return null;
+}
+
+function formatTrackRuntime(milliseconds) {
+    const totalSeconds = Math.floor(Math.max(0, Number(milliseconds) || 0) / 1000);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    if (hours) {
+        return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+    }
+    return `${String(Math.floor(totalSeconds / 60)).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatTimeoutStatus(expiresAt, now = Date.now()) {
+    if (!Number.isFinite(expiresAt)) return "`[Not Active]`";
+    const remainingSeconds = Math.max(0, expiresAt - now) / 1000;
+    if (remainingSeconds < 60) {
+        return `\`[${remainingSeconds.toFixed(2)}s]\``;
+    }
+    const minutes = Math.floor(remainingSeconds / 60);
+    const seconds = (remainingSeconds % 60).toFixed(2);
+    return `\`[${minutes}m ${seconds}s]\``;
+}
+
+async function replySessionInformation(interaction, client, player) {
+    const guild = interaction.guild;
+    const voiceChannel =
+        guild.channels?.cache?.get(player.voiceChannel) ||
+        interaction.member?.voice?.channel;
+    const ownerId = coordinator.getSessionDJ(player.voiceChannel);
+    const ownerMember = ownerId
+        ? guild.members?.cache?.get(String(ownerId))
+        : null;
+    const ownerUser = ownerMember?.user ||
+        (ownerId ? client.users?.cache?.get(String(ownerId)) : null);
+    const ownerName = ownerMember?.displayName || ownerUser?.username || "Unknown";
+    const ownerPresence =
+        ownerId && voiceChannel?.members?.has(String(ownerId))
+            ? "[Present]"
+            : "[Absent]";
+    const textChannelId =
+        player.assignedTextChannel ||
+        player.textChannel ||
+        player.playerChannelId ||
+        coordinator.getSessionChannel(player.voiceChannel);
+    const textChannel = textChannelId
+        ? guild.channels?.cache?.get(String(textChannelId))
+        : null;
+    const tracks = queueArray(player);
+    const currentTrack =
+        player.current && (player.playing || player.paused)
+            ? player.current
+            : null;
+    const currentCount = currentTrack ? 1 : 0;
+    const totalTrackCount = currentCount + tracks.length;
+    const trackLength = Number(currentTrack?.info?.length);
+    const currentPosition = Math.min(
+        trackLength > 0 ? trackLength : Number.POSITIVE_INFINITY,
+        getLivePlayerPosition(player)
+    );
+    const runtime = currentTrack
+        ? `${formatTrackRuntime(currentPosition)}/${trackLength > 0 ? formatTrackRuntime(trackLength) : currentTrack.info?.isStream ? "LIVE" : "--:--"}`
+        : "Not Playing";
+
+    const voiceMembers = voiceChannel?.members
+        ? [...voiceChannel.members.values()]
+        : null;
+    const nonBotMembers = voiceMembers?.filter((member) => !member.user?.bot);
+    const sessionBotId = coordinator.getSessionOwner(player.voiceChannel);
+    const sessionBotUserId = coordinator.getClient(sessionBotId)?.user?.id;
+    const otherBotCount = voiceMembers
+        ? voiceMembers.filter(
+              (member) =>
+                  member.user?.bot && member.id !== sessionBotUserId
+          ).length
+        : null;
+    const deafenedCount = nonBotMembers
+        ? nonBotMembers.filter(
+              (member) =>
+                  member.voice?.selfDeaf || member.voice?.serverDeaf
+          ).length
+        : null;
+    const listeningCount = nonBotMembers
+        ? nonBotMembers.filter(
+              (member) =>
+                  !member.voice?.selfDeaf && !member.voice?.serverDeaf
+          ).length
+        : null;
+    const listenersText =
+        voiceMembers === null
+            ? "• Unknown bots\n• Unknown deafened users\n• Unknown listening users"
+            : `• ${otherBotCount} bot${otherBotCount === 1 ? "" : "s"}\n• ${deafenedCount} deafened user${deafenedCount === 1 ? "" : "s"}\n• ${listeningCount} listening user${listeningCount === 1 ? "" : "s"}`;
+    const idleExpiresAt = player.idleTimeout
+        ? player._idleTimeoutExpiresAt
+        : null;
+    const listenersTimeout =
+        player._idleTimeoutReason === "empty" ? idleExpiresAt : null;
+    const playingTimeout =
+        player._idleTimeoutReason === "idle" ? idleExpiresAt : null;
+    const pauseTimeout = player.paused && player._pauseTimeout
+        ? player._pauseTimeoutExpiresAt
+        : null;
+    const createdDate = new Date();
+    const createdDayLabel = "Today";
+    const createdTime = new Intl.DateTimeFormat("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+    }).format(createdDate);
+    const sessionClient = coordinator.getClient(sessionBotId) || client;
+    const author = {
+        name:
+            sessionClient.user?.tag ||
+            sessionClient.user?.username ||
+            "Euphie",
+    };
+    const avatarUrl = sessionClient.user?.displayAvatarURL?.();
+    if (avatarUrl) author.iconURL = avatarUrl;
+
+    const embed = new EmbedBuilder()
+        .setColor(0x00ff00)
+        .setAuthor(author)
+        .addFields(
+            {
+                name: "Voice Channel",
+                value: voiceChannel?.name || "Unknown",
+                inline: true,
+            },
+            { name: "Guild", value: guild.name || "Unknown", inline: true },
+            {
+                name: "Bound Text Channel",
+                value: textChannel?.name || "Unknown",
+                inline: true,
+            },
+            {
+                name: "Owner",
+                value: ownerId
+                    ? `${ownerPresence} ${ownerName}`
+                    : "Unknown",
+                inline: false,
+            },
+            { name: "Listeners", value: listenersText, inline: true },
+            {
+                name: "Queue Size",
+                value: `${currentCount}/${totalTrackCount}`,
+                inline: true,
+            },
+            { name: "Queue Runtime", value: runtime, inline: true },
+            {
+                name: "Timeouts",
+                value: [
+                    `${formatTimeoutStatus(listenersTimeout)} Listeners (3 minutes)`,
+                    `${formatTimeoutStatus(pauseTimeout)} Pause (20 minutes)`,
+                    `${formatTimeoutStatus(playingTimeout)} Playing (3 minutes)`,
+                ].join("\n"),
+                inline: false,
+            }
+        )
+        .setFooter({
+            text: `Created • ${createdDayLabel} at ${createdTime}`,
+        });
+
+    return interaction.reply({ embeds: [embed] });
+}
+
+async function executeTransferOwnership(interaction, client) {
+    const targetUser = interaction.options?.getUser?.("user");
+    if (!targetUser) {
+        return reply(
+            interaction,
+            "Usage: `transfer ownership <user>`."
+        );
+    }
+
+    const player = await requireMusicAction(interaction, client, "seek");
+    if (!player) return;
+
+    const currentDJ = coordinator.getSessionDJ(player.voiceChannel);
+    if (String(currentDJ || "") !== String(interaction.user.id)) {
+        return reply(
+            interaction,
+            "Only the current session owner can transfer ownership."
+        );
+    }
+    if (targetUser.bot) {
+        return reply(interaction, "You can only transfer ownership to a member.");
+    }
+
+    let targetMember = interaction.guild.members.cache.get(targetUser.id);
+    if (!targetMember) {
+        try {
+            targetMember = await interaction.guild.members.fetch(targetUser.id);
+        } catch (error) {
+            if (error.code === 10007) {
+                return reply(
+                    interaction,
+                    "That member could not be found in this server."
+                );
+            }
+            throw error;
+        }
+    }
+    if (!targetMember || targetMember.user.bot) {
+        return reply(interaction, "That member could not be found in this server.");
+    }
+
+    await coordinator.transferSessionDJ(player.voiceChannel, targetMember.id);
+    const guildData = getGuildData(interaction.guild.id);
+    guildData.djOwnerId = targetMember.id;
+    await saveGuildData(interaction.guild.id, guildData);
+
+    return interaction.reply({
+        embeds: [
+            new EmbedBuilder()
+                .setColor(0x00ff00)
+                .setDescription(
+                    `<@${targetMember.id}> is now the new session owner`
+                ),
+        ],
+        allowedMentions: { parse: [] },
+    });
 }
 
 async function executeMetadata(action, interaction, client, value) {
@@ -616,6 +848,9 @@ async function executeMetadata(action, interaction, client, value) {
 
 async function executeFeature(action, interaction, client) {
     const value = getValue(interaction);
+    if (action === "transfer-ownership") {
+        return executeTransferOwnership(interaction, client);
+    }
     if (action === "vote-skip") {
         const skipCommand = require("./skip");
         interaction.forceVoteSkip = true;
@@ -650,25 +885,41 @@ async function executeFeature(action, interaction, client) {
 }
 
 const commands = COMMANDS.map(([name, description, prefix]) => {
+    const data = new SlashCommandBuilder()
+        .setName(name)
+        .setDescription(description);
+    if (name === "transfer-ownership") {
+        data.addUserOption((option) =>
+            option
+                .setName("user")
+                .setDescription("The member who will own the session")
+                .setRequired(true)
+        );
+    } else {
+        data.addStringOption((option) =>
+            option
+                .setName("value")
+                .setDescription("Position, time, user, or option")
+                .setRequired(false)
+        );
+    }
+
     const command = {
-        data: new SlashCommandBuilder()
-            .setName(name)
-            .setDescription(description)
-            .addStringOption((option) =>
-                option
-                    .setName("value")
-                    .setDescription("Position, time, user, or option")
-                    .setRequired(false)
-            ),
+        data,
         async execute(interaction, client) {
             return executeFeature(name, interaction, client);
         },
     };
     command.aliases = prefix.includes(" ") || prefix === name ? [] : [prefix];
+    if (name === "session-information") command.aliases = ["sessioninfo"];
+    if (name === "transfer-ownership") {
+        command.aliases = ["transferownership", "to"];
+    }
     return command;
 });
 
 module.exports = {
     commands,
     multiWordAliases: MULTI_WORD_ALIASES,
+    replySessionInformation,
 };

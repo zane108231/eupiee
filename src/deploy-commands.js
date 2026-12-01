@@ -29,6 +29,7 @@ const TEST_GUILD_ID = require("../config").testBotCommandGuildId;
             require("./commands/cancel-resumes").data,
             require("./commands/testjockie").data,
             require("./commands/testbot").data,
+            require("./commands/christmasprofile").data,
             ...require("./commands/model").commands.map((command) => command.data),
         ];
         console.log("[euphire] Registering the developer commands...");
@@ -62,7 +63,7 @@ const TEST_GUILD_ID = require("../config").testBotCommandGuildId;
         console.log(
             `[euphire] Registered /testbot immediately in test guild ${TEST_GUILD_ID}.`
         );
-        console.log("[euphire] Registered /botprofile, /announce, /cleanprofile, /resetstats, /clearglobalstats, /viewuserprofile, /profileaudit, /modelprofile, /developerprofile, /createadminrole, /assignadminrole, /waitingroom, /cancel-resumes, /testjockie, /testbot, /modelstats, /modelauto, /modelchannel, and /setmodel.");
+        console.log("[euphire] Registered /botprofile, /announce, /cleanprofile, /resetstats, /clearglobalstats, /viewuserprofile, /profileaudit, /modelprofile, /developerprofile, /createadminrole, /assignadminrole, /waitingroom, /cancel-resumes, /testjockie, /testbot, /christmasprofile, /modelstats, /modelauto, /modelchannel, and /setmodel.");
     } catch (error) {
         console.error("[euphire] Failed to register slash commands:", error);
     }
