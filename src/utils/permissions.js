@@ -192,7 +192,7 @@ const ACTION_TO_PERMISSION_MAP = {
     autoplay: "autoplay",
 
     play_track: "add track",
-    insert: "add track",
+    insert: "index queue",
     play_playlist: "add playlist",
 };
 
@@ -479,7 +479,12 @@ async function getMusicDenial(member, player, action) {
     return null;
 }
 
-async function requireMusicAction(interaction, client, action) {
+async function requireMusicAction(
+    interaction,
+    client,
+    action,
+    { checkPermission = true } = {}
+) {
     const voiceChannelId = interaction.member?.voice?.channel?.id;
 
     if (!voiceChannelId) {
@@ -563,7 +568,10 @@ async function requireMusicAction(interaction, client, action) {
     }
 
     // Check if user has permission to use this action
-    if (!(await canUseMusicAction(interaction.member, player, action))) {
+    if (
+        checkPermission &&
+        !(await canUseMusicAction(interaction.member, player, action))
+    ) {
         const requiredPerm = actionToPermission(action) || action;
         const resp = buildMissingPermissionResponse(requiredPerm, "session");
         if (interaction.replied || interaction.deferred) {

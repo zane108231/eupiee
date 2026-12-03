@@ -7,7 +7,7 @@ const {
 } = require("../utils/stopPlayer");
 
 module.exports = {
-    aliases: ["dc"],
+    aliases: ["disconnect", "fuck off", "fuckoff", "dc"],
     data: new SlashCommandBuilder()
         .setName("leave")
         .setDescription("Force the bot to leave the voice channel (ignores 24/7 mode)"),

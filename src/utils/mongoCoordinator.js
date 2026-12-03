@@ -1,4 +1,4 @@
-const { getDB, isDBConnected } = require('./database');
+const { getDB, getMongoClient, isDBConnected } = require('./database');
 
 /**
  * MongoDB-based bot coordinator
@@ -132,7 +132,10 @@ class MongoCoordinator {
         if (!isDBConnected()) return;
         
         const db = getDB();
-        await db.collection('sessions').deleteOne({ voiceChannelId });
+        await Promise.all([
+            db.collection('sessions').deleteOne({ voiceChannelId }),
+            db.collection('voiceSessionStats').deleteOne({ voiceChannelId }),
+        ]);
     }
 
     setSessionDJ(voiceChannelId, userId) {
@@ -170,6 +173,140 @@ class MongoCoordinator {
         );
 
         this.setSessionDJ(voiceChannelId, userId);
+        return true;
+    }
+
+    async moveSession(
+        oldVoiceChannelId,
+        newVoiceChannelId,
+        botId,
+        { guildId = null, channelId = null } = {}
+    ) {
+        if (!oldVoiceChannelId || !newVoiceChannelId || !botId) {
+            throw new Error("Both voice channels and the bot ID are required to move a session.");
+        }
+        if (oldVoiceChannelId === newVoiceChannelId) return true;
+
+        const oldOwner = this.sessionOwners.get(oldVoiceChannelId);
+        const newOwner = this.sessionOwners.get(newVoiceChannelId);
+        if (newOwner && newOwner !== botId) return false;
+        if (oldOwner !== botId) {
+            if (newOwner !== botId) return false;
+            if (channelId) {
+                await this.setSessionChannel(newVoiceChannelId, channelId);
+            }
+            return true;
+        }
+
+        const sessionDJ = this.getSessionDJ(oldVoiceChannelId);
+        const sessionChannel =
+            channelId || this.getSessionChannel(oldVoiceChannelId);
+        const sessionGuildId =
+            String(guildId || this.sessionGuilds.get(oldVoiceChannelId) || "");
+        const now = Date.now();
+
+        if (isDBConnected()) {
+            const db = getDB();
+            const mongoSession = getMongoClient().startSession();
+            try {
+                await mongoSession.withTransaction(async () => {
+                    const destination = await db.collection("sessions").findOne(
+                        { voiceChannelId: newVoiceChannelId },
+                        { session: mongoSession }
+                    );
+                    if (destination && destination.botId !== botId) {
+                        const error = new Error(
+                            "The destination voice channel already has a session."
+                        );
+                        error.code = "VOICE_CHANNEL_SESSION_EXISTS";
+                        throw error;
+                    }
+
+                    const source = await db.collection("sessions").findOne(
+                        { voiceChannelId: oldVoiceChannelId, botId },
+                        { session: mongoSession }
+                    );
+                    const update = {
+                        voiceChannelId: newVoiceChannelId,
+                        botId,
+                        updatedAt: now,
+                    };
+                    if (sessionGuildId) update.guildId = sessionGuildId;
+                    if (sessionDJ) update.userId = sessionDJ;
+                    if (sessionChannel) update.channelId = sessionChannel;
+
+                    if (source) {
+                        if (destination) {
+                            await db.collection("sessions").deleteOne(
+                                { _id: destination._id },
+                                { session: mongoSession }
+                            );
+                        }
+                        await db.collection("sessions").updateOne(
+                            { _id: source._id },
+                            { $set: update },
+                            { session: mongoSession }
+                        );
+                    } else {
+                        await db.collection("sessions").updateOne(
+                            { voiceChannelId: newVoiceChannelId },
+                            {
+                                $set: update,
+                                $setOnInsert: { createdAt: now },
+                            },
+                            { upsert: true, session: mongoSession }
+                        );
+                    }
+
+                    await db.collection("activeSessions").updateMany(
+                        { voiceChannelId: oldVoiceChannelId },
+                        { $set: { voiceChannelId: newVoiceChannelId } },
+                        { session: mongoSession }
+                    );
+                    await db.collection("voiceSessionStats").updateOne(
+                        { voiceChannelId: oldVoiceChannelId },
+                        {
+                            $set: {
+                                voiceChannelId: newVoiceChannelId,
+                                updatedAt: now,
+                            },
+                        },
+                        { session: mongoSession }
+                    );
+
+                    const snapshotUpdate = {
+                        voiceChannelId: newVoiceChannelId,
+                        updatedAt: now,
+                    };
+                    if (sessionChannel) {
+                        snapshotUpdate.textChannelId = sessionChannel;
+                    }
+                    await db.collection("playbackSessions").updateOne(
+                        { guildId: sessionGuildId, botId },
+                        { $set: snapshotUpdate },
+                        { session: mongoSession }
+                    );
+                });
+            } finally {
+                await mongoSession.endSession();
+            }
+        }
+
+        this.sessionOwners.delete(oldVoiceChannelId);
+        this.sessionDJs.delete(oldVoiceChannelId);
+        this.sessionChannels.delete(oldVoiceChannelId);
+        this.sessionGuilds.delete(oldVoiceChannelId);
+        this.sessionOwners.set(newVoiceChannelId, botId);
+        if (sessionDJ) this.sessionDJs.set(newVoiceChannelId, sessionDJ);
+        if (sessionChannel) this.sessionChannels.set(newVoiceChannelId, sessionChannel);
+        if (sessionGuildId) this.sessionGuilds.set(newVoiceChannelId, sessionGuildId);
+
+        if (!this.botSessions.has(botId)) {
+            this.botSessions.set(botId, new Set());
+        }
+        this.botSessions.get(botId).delete(oldVoiceChannelId);
+        this.botSessions.get(botId).add(newVoiceChannelId);
+        this.updateStatusBoard(sessionGuildId);
         return true;
     }
 

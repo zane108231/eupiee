@@ -3,7 +3,7 @@ const { requireMusicAction } = require("../utils/permissions");
 const { clearPlayerPauseTimeout } = require("../utils/playback");
 
 module.exports = {
-    aliases: ["purge"],
+    aliases: ["purge", "remove all", "removeall", "rm all"],
     data: new SlashCommandBuilder()
         .setName("clear")
         .setDescription("Clear the queue and stop the current track"),

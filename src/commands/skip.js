@@ -1,6 +1,7 @@
 const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require("discord.js");
 const { startIfIdle, setAnnounceChannel } = require("../utils/playback");
 const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
+const { getEffectiveSessionSettings } = require("../utils/sessionSettings");
 const {
     canUseMusicAction,
     isDj,
@@ -127,6 +128,11 @@ module.exports = {
         }
 
         const guildData = await getGuildData(interaction.guild.id);
+        const sessionSettings = getEffectiveSessionSettings(
+            guildData,
+            interaction.user.id,
+            interaction.member?.voice?.channel?.id
+        );
 
         // Filter out bots to count only real humans in the voice channel
         const vc = interaction.member.voice?.channel;
@@ -146,13 +152,23 @@ module.exports = {
             return executeSkipTrack(interaction, player, false);
         }
 
+        if (!sessionSettings.voteSkipEnabled) {
+            return interaction.reply({
+                content: "Vote skipping is disabled for this session.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
         // User does NOT have permission to skip immediately -> Vote Skipping triggers!
         // Example: 4 people in VC including DJ -> 3 votes required; 2 people -> 2 votes required
         const requiredVotes = interaction.forceVoteSkip && totalHumans <= 1
             ? 1
-            : totalHumans <= 2
-              ? 2
-              : Math.max(2, totalHumans - 1);
+            : Math.max(
+                  1,
+                  Math.ceil(
+                      totalHumans * sessionSettings.voteSkipPercentage / 100
+                  )
+              );
 
         if (!player.skipVotes) {
             player.skipVotes = new Set();

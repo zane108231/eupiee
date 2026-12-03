@@ -48,6 +48,48 @@ async function startSession(guildId, userId, track, client, voiceChannelId = nul
     const now = Date.now();
     const trackDuration = track.info.length || 0;
     const db = getDB();
+    const trackId =
+        track.info.uri || track.info.identifier || "unknown";
+    const trackTitle =
+        track.info.spotifyTitle ||
+        track.info.displayTitle ||
+        track.info.title ||
+        "Unknown";
+    const trackArtist =
+        track.info.spotifyArtist ||
+        track.info.displayAuthor ||
+        track.info.author ||
+        null;
+
+    if (voiceChannelId) {
+        const trackKey = crypto
+            .createHash("sha1")
+            .update(String(trackId))
+            .digest("hex");
+        await db.collection("voiceSessionStats").updateOne(
+            { voiceChannelId },
+            {
+                $inc: {
+                    tracksPlayed: 1,
+                    [`tracks.${trackKey}.playCount`]: 1,
+                },
+                $set: {
+                    guildId,
+                    updatedAt: now,
+                    [`tracks.${trackKey}.trackId`]: String(trackId),
+                    [`tracks.${trackKey}.trackTitle`]: trackTitle,
+                    [`tracks.${trackKey}.trackArtist`]: trackArtist,
+                    [`tracks.${trackKey}.trackUri`]: track.info.uri || null,
+                },
+                $setOnInsert: {
+                    createdAt: now,
+                    totalTrackPlaytimeMs: 0,
+                    listeners: {},
+                },
+            },
+            { upsert: true }
+        );
+    }
     
     // Get guild name for better tracking (search across all bot clients)
     let guildName = "Unknown Server";
@@ -76,17 +118,9 @@ async function startSession(guildId, userId, track, client, voiceChannelId = nul
         userId,
         botId: client?.botId || null,
         voiceChannelId: voiceChannelId || null,
-        trackId: track.info.uri || track.info.identifier || "unknown",
-        trackTitle:
-            track.info.spotifyTitle ||
-            track.info.displayTitle ||
-            track.info.title ||
-            "Unknown",
-        trackArtist:
-            track.info.spotifyArtist ||
-            track.info.displayAuthor ||
-            track.info.author ||
-            null,
+        trackId,
+        trackTitle,
+        trackArtist,
         trackArtistSource: track.info.spotifyArtist
             ? "spotify"
             : track.info.displayAuthor
@@ -279,6 +313,33 @@ async function endSession(sessionId, completedNaturally = false, actualPositionM
 
             const qualifiedListeners = [...listeners.entries()]
                 .filter(([_, listenedMs]) => listenedMs >= 5000);
+
+            if (activeSession.voiceChannelId) {
+                const sessionStatsUpdate = {
+                    $inc: { totalTrackPlaytimeMs: durationMs },
+                    $set: { updatedAt: now },
+                    $setOnInsert: {
+                        guildId: activeSession.guildId,
+                        voiceChannelId: activeSession.voiceChannelId,
+                        createdAt: activeSession.startedAt,
+                        tracksPlayed: 0,
+                    },
+                };
+                for (const [listenerId, listenerMs] of qualifiedListeners) {
+                    sessionStatsUpdate.$inc[
+                        `listeners.${listenerId}.listenedMs`
+                    ] = listenerMs;
+                    sessionStatsUpdate.$set[
+                        `listeners.${listenerId}.userId`
+                    ] = String(listenerId);
+                }
+                await db.collection("voiceSessionStats").updateOne(
+                    { voiceChannelId: activeSession.voiceChannelId },
+                    sessionStatsUpdate,
+                    { upsert: true, session: mongoSession }
+                );
+            }
+
             for (let i = 0; i < qualifiedListeners.length; i++) {
                 for (let j = i + 1; j < qualifiedListeners.length; j++) {
                     const [userA, durationA] = qualifiedListeners[i];

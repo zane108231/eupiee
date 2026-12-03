@@ -4,6 +4,7 @@ const {
     EmbedBuilder,
 } = require("discord.js");
 const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
+const { getEffectiveSessionSettings } = require("../utils/sessionSettings");
 const { startIfIdle, ensurePlayer, setAnnounceChannel, buildNoBotsAvailablePayload } = require("../utils/playback");
 const coordinator = require("../utils/mongoCoordinator");
 const {
@@ -11,7 +12,10 @@ const {
     canUseMusicAction,
     buildMissingPermissionResponse,
 } = require("../utils/permissions");
-const { createCouldNotPlayEmbed } = require("../utils/components");
+const {
+    createCouldNotPlayEmbed,
+    getTrackSourceEmoji,
+} = require("../utils/components");
 const {
     getSpotifyTrackDisplayName,
     setTrackDisplayMetadata,
@@ -21,9 +25,40 @@ const {
     buildIdentifiers,
 } = require("../utils/search");
 const config = require("../../config");
-const { getSpotifyPlaylistMetadata } = require("../utils/spotifyPlaylistSearch");
+const {
+    getSpotifyPlaylistMetadata,
+    getSpotifyPlaylistPageTracks,
+} = require("../utils/spotifyPlaylistSearch");
+const { createSearch } = require("../utils/spotifyCatalogSelection");
 const { sendPlaybackFailureLog } = require("../services/statusMonitor");
 const { getQueueLoopRepeatCount } = require("../utils/queueLoop");
+const {
+    buildPlaylistTrackSelectionPayload,
+    createPlaylistSelection,
+} = require("../utils/playlistSelection");
+const {
+    addPlaybackSlashOptions,
+    enqueuePlaybackTracks,
+    getSearchSource,
+    preparePlaybackTracks,
+    readPlaybackArguments,
+} = require("../utils/playbackOptions");
+
+const PLAYBACK_OPTIONS = [
+    "sort",
+    "start",
+    "end",
+    "page",
+    "shuffle",
+    "reverse",
+    "insert",
+    "now",
+    "search",
+    "remove",
+    "single",
+    "select",
+    "search-type",
+];
 
 // mm:ss, zero padded (03:07)
 function fmt(ms) {
@@ -31,6 +66,37 @@ function fmt(ms) {
     const m = Math.floor(total / 60);
     const s = total % 60;
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function matchesBlacklist(value, entries) {
+    const normalized = String(value || "").toLocaleLowerCase();
+    return entries.some((entry) =>
+        normalized.includes(String(entry).toLocaleLowerCase())
+    );
+}
+
+function isAllowedByTrackSettings(track, settings) {
+    const length = Number(track?.info?.length) || 0;
+    if (settings.maxTrackLength && length > settings.maxTrackLength) return false;
+    if (settings.minTrackLength && length < settings.minTrackLength) return false;
+    if (matchesBlacklist(track?.info?.title, settings.blacklistedTitles || [])) return false;
+    if (matchesBlacklist(track?.info?.author, settings.blacklistedAuthors || [])) return false;
+    return true;
+}
+
+function getUserQueueTracks(player, userId) {
+    return player.queue.filter(
+        (track) => String(track.info?.requester?.id || "") === String(userId)
+    );
+}
+
+function shuffleQueueSegment(queue, startIndex) {
+    const segment = queue.slice(startIndex);
+    for (let index = segment.length - 1; index > 0; index--) {
+        const swapIndex = Math.floor(Math.random() * (index + 1));
+        [segment[index], segment[swapIndex]] = [segment[swapIndex], segment[index]];
+    }
+    queue.splice(startIndex, segment.length, ...segment);
 }
 
 // Find album art on a track, trying every place a Lavalink/Riffy track can store it
@@ -72,11 +138,11 @@ function getPlaylistQueueDetails(player, startIndex, wasIdle) {
 }
 
 // "Added Track" embed (matches the reference screenshot)
-function buildAddedTrackEmbed(client, user, { trackValue, eta, length, upcomingPos, queuePos, thumbnail, extraField }) {
+function buildAddedTrackEmbed(client, user, { trackValue, eta, length, upcomingPos, queuePos, thumbnail, extraField, sourceEmoji }) {
     const embed = new EmbedBuilder()
         .setColor(0x2b2d31)
         .setAuthor({
-            name: "Added Track",
+            name: `${sourceEmoji} Added Track`,
             iconURL: client.user.displayAvatarURL(),
         })
         .addFields(
@@ -157,7 +223,28 @@ function getLoadFailureMessage(exception) {
         .slice(0, 500);
 }
 
-function buildPlayErrorEmbed(track = null) {
+function getUrlPlayError(query) {
+    if (!/^https?:\/\//i.test(String(query || "").trim())) return null;
+
+    try {
+        const hostname = new URL(query.trim()).hostname.toLowerCase();
+        if (hostname === "last.fm" || hostname.endsWith(".last.fm")) {
+            return "That Last.fm link is an information page, not a playable audio URL. Try a YouTube video or Spotify track link instead.";
+        }
+    } catch {
+        return "That URL could not be played. Try a YouTube video or Spotify track link instead.";
+    }
+
+    return "That URL could not be played. Try a YouTube video or Spotify track link instead.";
+}
+
+function buildPlayErrorEmbed(track = null, query = null) {
+    const urlError = getUrlPlayError(query);
+    if (urlError) {
+        return new EmbedBuilder()
+            .setColor(0xed4245)
+            .setDescription(urlError);
+    }
     return createCouldNotPlayEmbed(track);
 }
 
@@ -244,12 +331,22 @@ function buildAddedPlaylistEmbed(
 
 async function resolveSpotifyTracksAudio(riffy, tracks, requester, onBatch) {
     for (let offset = 0; offset < tracks.length; offset += 4) {
+        const sourceBatch = tracks.slice(offset, offset + 4);
         const batch = await Promise.all(
-            tracks.slice(offset, offset + 4).map((track) =>
+            sourceBatch.map((track) =>
                 resolveSpotifyTrackAudio(riffy, track, requester)
             )
         );
-        const playableBatch = batch.filter(Boolean);
+        const playableBatch = batch
+            .map((track, index) => {
+                if (!track) return null;
+                if (sourceBatch[index]?.info?.playbackOptions) {
+                    track.info.playbackOptions =
+                        sourceBatch[index].info.playbackOptions;
+                }
+                return track;
+            })
+            .filter(Boolean);
         const batchFailedCount = batch.length - playableBatch.length;
         if (onBatch) await onBatch(playableBatch, batchFailedCount);
     }
@@ -270,8 +367,13 @@ async function resolveInitialPlaylistTracks(riffy, tracks, requester) {
         nextIndex += batch.length;
         failedTrackCount += resolvedBatch.filter((track) => !track).length;
 
-        for (const track of resolvedBatch.filter(Boolean)) {
+        for (let index = 0; index < resolvedBatch.length; index++) {
+            const track = resolvedBatch[index];
+            if (!track) continue;
             track.info.requester = requester;
+            if (batch[index]?.info?.playbackOptions) {
+                track.info.playbackOptions = batch[index].info.playbackOptions;
+            }
             setTrackDisplayMetadata(track, null);
             playableTracks.push(track);
         }
@@ -284,25 +386,32 @@ module.exports = {
     aliases: ["p"],
     resolveInitialPlaylistTracks,
     resolveSpotifyTrackAudio,
-    data: new SlashCommandBuilder()
-        .setName("play")
-        .setDescription("Play a song or add it to the queue")
-        .addStringOption((opt) =>
-            opt.setName("query").setDescription("Song name or URL").setRequired(true)
-        ),
+    data: addPlaybackSlashOptions(
+        new SlashCommandBuilder()
+            .setName("play")
+            .setDescription("Play a song or add it to the queue")
+            .addStringOption((opt) =>
+                opt.setName("query").setDescription("Song name or URL").setRequired(true)
+            ),
+        PLAYBACK_OPTIONS
+    ),
 
     async execute(interaction, client) {
-        const query =
-            interaction.queryOverride || interaction.options.getString("query");
-        if (!query) {
+        const parsedArguments = readPlaybackArguments(
+            interaction,
+            PLAYBACK_OPTIONS
+        );
+        const query = parsedArguments.query;
+        const playbackOptions = parsedArguments.options;
+        if (parsedArguments.error) {
             return interaction.reply({
-                content: "Usage: `e!play <search term | url>`",
+                content: parsedArguments.error,
                 flags: MessageFlags.Ephemeral,
             });
         }
-        if (/(?:youtube\.com|youtu\.be)/i.test(query)) {
+        if (!query) {
             return interaction.reply({
-                content: "❌ YouTube links are currently not supported.",
+                content: "Usage: `e!play <search term | url>`",
                 flags: MessageFlags.Ephemeral,
             });
         }
@@ -379,6 +488,11 @@ module.exports = {
         }
 
         const guildData = getGuildData(interaction.guild.id);
+        const settings = getEffectiveSessionSettings(
+            guildData,
+            userId,
+            voiceChannelId
+        );
 
         let player;
         let failureTrack = null;
@@ -388,10 +502,22 @@ module.exports = {
                 voiceChannelId: voiceChannelId,
                 voiceChannelObject: member.voice.channel,
                 textChannelId: interaction.channel.id,
-                volume: guildData.volume,
+                volume: settings.defaultVolume,
                 requesterId: interaction.user.id,
             });
             guildData.cannotSendPlayer = false;
+            if (!sessionOwner) {
+                player.autoplayEnabled = settings.defaultAutoplay;
+                player.autoplayRequesterId = settings.defaultAutoplay
+                    ? userId
+                    : null;
+                player.setLoop(
+                    settings.defaultRepeatQueue ? "queue" : "none"
+                );
+                guildData.shuffleRepeat = settings.defaultShuffleRepeat;
+                guildData.removeAfterPlayed = settings.defaultRemoveAfterPlayed;
+                await saveGuildData(interaction.guild.id, guildData);
+            }
             setAnnounceChannel(player, guildData, interaction.channel.id);
 
             // Mark bot as active once player is created
@@ -417,7 +543,12 @@ module.exports = {
         const isSpotifyUrl =
             /^https?:\/\/(?:www\.)?open\.spotify\.com\//i.test(trimmedQuery);
         const isUrl = /^https?:\/\//i.test(trimmedQuery);
-        const searchSource = isUrl && !isSpotifyUrl ? "ytsearch" : "spsearch";
+        const searchSource = isUrl && !isSpotifyUrl
+            ? "ytsearch"
+            : getSearchSource(
+                  playbackOptions["search-type"],
+                  settings.searchType === "soundcloud" ? "scsearch" : "spsearch"
+              );
         const attemptedSearches = buildIdentifiers(trimmedQuery, searchSource);
 
         try {
@@ -440,16 +571,111 @@ module.exports = {
                         buildMissingPermissionResponse("add playlist", "session")
                     );
                 }
+                if (playbackOptions.select && playbackOptions.single) {
+                    return interaction.editReply({
+                        content: "Use either `--select` or `--single`, not both.",
+                    });
+                }
+                if (playbackOptions.select) {
+                    const selection = await createPlaylistSelection(
+                        client,
+                        interaction,
+                        trimmedQuery,
+                        playbackOptions
+                    );
+                    if (selection.error) {
+                        return interaction.editReply({
+                            content: selection.error,
+                        });
+                    }
+                    if (!selection.tracks.length) {
+                        return interaction.editReply({
+                            content: "No playable tracks were found in that playlist.",
+                        });
+                    }
+                    return interaction.editReply(
+                        buildPlaylistTrackSelectionPayload(selection)
+                    );
+                }
+
+                let playlistTracks = tracks || [];
+                let playlistOptions = playbackOptions;
+                const requestedPage = Number(playbackOptions.page);
+                if (
+                    requestedPage > 1 &&
+                    isSpotifyUrl &&
+                    playlistTracks.length < requestedPage * 100
+                ) {
+                    try {
+                        playlistTracks = await getSpotifyPlaylistPageTracks(
+                            client.riffy,
+                            interaction.user,
+                            trimmedQuery,
+                            requestedPage
+                        );
+                        playlistOptions = { ...playbackOptions };
+                        delete playlistOptions.page;
+                    } catch (error) {
+                        return interaction.editReply({
+                            content: `Could not load Spotify playlist page ${requestedPage}: ${error.message}`,
+                        });
+                    }
+                }
+                const preparedPlaylist = preparePlaybackTracks(
+                    playlistTracks,
+                    playlistOptions
+                );
+                if (preparedPlaylist.error) {
+                    return interaction.editReply({
+                        content: preparedPlaylist.error,
+                    });
+                }
                 const addedTracks = [];
                 let failedTrackCount = 0;
-                const playlistLength = tracks.reduce(
+                const userTracks = getUserQueueTracks(player, userId);
+                const userTrackLimit = settings.maxUserTracks != null
+                    ? Math.max(0, settings.maxUserTracks - userTracks.length)
+                    : Infinity;
+                const playlistTrackLimit = settings.maxPlaylistTracks ?? Infinity;
+                const permittedTracks = [];
+                let permittedUserLength = userTracks.reduce(
+                    (total, track) => total + (Number(track.info?.length) || 0),
+                    0
+                );
+                let permittedLength = 0;
+                for (const track of preparedPlaylist.tracks) {
+                    if (!isAllowedByTrackSettings(track, settings)) continue;
+                    if (permittedTracks.length >= Math.min(userTrackLimit, playlistTrackLimit)) break;
+                    const length = Number(track.info?.length) || 0;
+                    if (
+                        settings.maxPlaylistLength &&
+                        permittedLength + length > settings.maxPlaylistLength
+                    ) {
+                        break;
+                    }
+                    if (
+                        settings.maxUserTracksLength != null &&
+                        permittedUserLength + length > settings.maxUserTracksLength
+                    ) {
+                        break;
+                    }
+                    permittedTracks.push(track);
+                    permittedLength += length;
+                    permittedUserLength += length;
+                }
+                const playlistLength = permittedTracks.reduce(
                     (total, track) => total + (track.info.length || 0),
                     0
                 );
 
                 const wasIdle = !player.playing && !player.paused;
                 const startIndex = player.queue.length;
-                const orderedTracks = tracks;
+                const orderedTracks = permittedTracks;
+                if (!orderedTracks.length) {
+                    return interaction.editReply({
+                        content: "❌ No tracks in this playlist meet the current server settings.",
+                    });
+                }
                 const initialPlaylistBatch =
                     await resolveInitialPlaylistTracks(
                         client.riffy,
@@ -457,9 +683,20 @@ module.exports = {
                         interaction.user
                     );
                 failedTrackCount = initialPlaylistBatch.failedTrackCount;
+                let queuedTrackCount = 0;
+                const insertionIndex =
+                    playbackOptions.insert || playbackOptions.now ? 0 : startIndex;
                 for (const track of initialPlaylistBatch.playableTracks) {
-                    player.queue.add(track);
+                    if (playbackOptions.insert || playbackOptions.now) {
+                        player.queue.splice(insertionIndex + queuedTrackCount, 0, track);
+                    } else {
+                        player.queue.add(track);
+                    }
+                    queuedTrackCount++;
                     addedTracks.push(track.info.title || "Unknown");
+                }
+                if (settings.defaultSelectRandom) {
+                    shuffleQueueSegment(player.queue, insertionIndex);
                 }
 
                 if (initialPlaylistBatch.playableTracks.length === 0) {
@@ -471,9 +708,13 @@ module.exports = {
                 }
 
                 interaction.playbackQueryQueued = addedTracks.length > 0;
+                if (playbackOptions.leaveAfterQueueEnd) {
+                    player.leaveAfterQueueEnd = true;
+                }
                 if (interaction.playbackQueryQueued && interaction.onPlaybackQueued) {
                     await interaction.onPlaybackQueued(interaction, client);
                 }
+                if (playbackOptions.now && !wasIdle) player.stop();
                 await startIfIdle(player);
 
                 const selectedPlaylist = interaction.playlistSearchSelection;
@@ -519,7 +760,7 @@ module.exports = {
                     playlistInfo,
                     orderedTracks,
                     playlistLength,
-                    getPlaylistQueueDetails(player, startIndex, wasIdle)
+                    getPlaylistQueueDetails(player, insertionIndex, wasIdle)
                 );
                 const progressMessage = await sendPublicEmbed(
                     interaction,
@@ -540,8 +781,20 @@ module.exports = {
                                 for (const track of playableBatch) {
                                     track.info.requester = interaction.user;
                                     setTrackDisplayMetadata(track, null);
-                                    player.queue.add(track);
+                                    if (playbackOptions.insert || playbackOptions.now) {
+                                        player.queue.splice(
+                                            insertionIndex + queuedTrackCount,
+                                            0,
+                                            track
+                                        );
+                                    } else {
+                                        player.queue.add(track);
+                                    }
+                                    queuedTrackCount++;
                                     addedTracks.push(track.info.title || "Unknown");
+                                }
+                                if (settings.defaultSelectRandom) {
+                                    shuffleQueueSegment(player.queue, insertionIndex);
                                 }
                             }
                         );
@@ -560,7 +813,7 @@ module.exports = {
                             {
                                 ...getPlaylistQueueDetails(
                                     player,
-                                    startIndex,
+                                    insertionIndex,
                                     wasIdle
                                 ),
                                 trackCount: playlistCardData.trackCount,
@@ -590,7 +843,7 @@ module.exports = {
                             {
                                 ...getPlaylistQueueDetails(
                                     player,
-                                    startIndex,
+                                    insertionIndex,
                                     wasIdle
                                 ),
                                 trackCount: playlistCardData.trackCount,
@@ -632,6 +885,111 @@ module.exports = {
                         buildMissingPermissionResponse("add track", "session")
                     );
                 }
+                if (playbackOptions.search && tracks.length > 1) {
+                    const preparedResults = preparePlaybackTracks(
+                        tracks,
+                        playbackOptions
+                    );
+                    if (preparedResults.error) {
+                        return interaction.editReply({
+                            content: preparedResults.error,
+                        });
+                    }
+                    return createSearch(
+                        interaction,
+                        "spotify-track-search",
+                        trimmedQuery,
+                        preparedResults.tracks.map((resultTrack) => ({
+                            name:
+                                resultTrack.info.spotifyTitle ||
+                                resultTrack.info.title ||
+                                "Unknown track",
+                            artist:
+                                resultTrack.info.spotifyArtist ||
+                                resultTrack.info.author ||
+                                "Unknown artist",
+                            url: resultTrack.info.uri || null,
+                            query: `${resultTrack.info.spotifyTitle || resultTrack.info.title || ""} ${resultTrack.info.spotifyArtist || resultTrack.info.author || ""}`.trim(),
+                            durationMs: resultTrack.info.length || 0,
+                        })),
+                        playbackOptions
+                    );
+                }
+
+                if (playbackOptions.all) {
+                    const resolvedTracks = [];
+                    for (const candidate of tracks) {
+                        const resolvedTrack = await resolveSpotifyTrackAudio(
+                            client.riffy,
+                            candidate,
+                            interaction.user
+                        );
+                        if (!resolvedTrack) continue;
+                        setTrackDisplayMetadata(
+                            resolvedTrack,
+                            isSpotifyUrl ? null : trimmedQuery
+                        );
+                        resolvedTrack.info.requester = interaction.user;
+                        if (isAllowedByTrackSettings(resolvedTrack, settings)) {
+                            resolvedTracks.push(resolvedTrack);
+                        }
+                    }
+
+                    const prepared = preparePlaybackTracks(
+                        resolvedTracks,
+                        playbackOptions
+                    );
+                    if (prepared.error) {
+                        return interaction.editReply({ content: prepared.error });
+                    }
+                    const userTracks = getUserQueueTracks(player, userId);
+                    if (
+                        settings.maxUserTracks != null &&
+                        userTracks.length + prepared.tracks.length >
+                            settings.maxUserTracks
+                    ) {
+                        return interaction.editReply({
+                            content: `❌ You have reached the limit of ${settings.maxUserTracks} queued tracks.`,
+                        });
+                    }
+                    const queuedLength = prepared.tracks.reduce(
+                        (total, queuedTrack) =>
+                            total + (Number(queuedTrack.info?.length) || 0),
+                        0
+                    );
+                    const existingLength = userTracks.reduce(
+                        (total, queuedTrack) =>
+                            total + (Number(queuedTrack.info?.length) || 0),
+                        0
+                    );
+                    if (
+                        settings.maxUserTracksLength &&
+                        existingLength + queuedLength >
+                            settings.maxUserTracksLength
+                    ) {
+                        return interaction.editReply({
+                            content: "❌ These tracks would exceed your queued playback-time limit.",
+                        });
+                    }
+
+                    enqueuePlaybackTracks(
+                        player,
+                        prepared.tracks,
+                        playbackOptions
+                    );
+                    if (playbackOptions.leaveAfterQueueEnd) {
+                        player.leaveAfterQueueEnd = true;
+                    }
+                    interaction.playbackQueryQueued = true;
+                    if (interaction.onPlaybackQueued) {
+                        await interaction.onPlaybackQueued(interaction, client);
+                    }
+                    await startIfIdle(player);
+                    return interaction.editReply({
+                        content: `Added **${prepared.tracks.length}** tracks to the queue.`,
+                    });
+                }
+
                 let track = tracks[0];
                 failureTrack = track || null;
                 if (!track) {
@@ -646,7 +1004,7 @@ module.exports = {
                         error: exception,
                     });
                     return interaction.editReply({
-                        embeds: [buildPlayErrorEmbed()],
+                        embeds: [buildPlayErrorEmbed(null, trimmedQuery)],
                     });
                 }
 
@@ -671,7 +1029,7 @@ module.exports = {
                         track: failureTrack,
                     });
                     return interaction.editReply({
-                        embeds: [buildPlayErrorEmbed(failureTrack)],
+                        embeds: [buildPlayErrorEmbed(failureTrack, trimmedQuery)],
                     });
                 }
                 failureTrack = track;
@@ -690,8 +1048,46 @@ module.exports = {
                 }
 
                 track.info.requester = interaction.user;
+                const preparedTrack = preparePlaybackTracks(
+                    [track],
+                    playbackOptions
+                );
+                if (preparedTrack.error) {
+                    return interaction.editReply({
+                    content: preparedTrack.error,
+                    });
+                }
+                track = preparedTrack.tracks[0];
+                if (!isAllowedByTrackSettings(track, settings)) {
+                    return interaction.editReply({
+                        content: "❌ This track is blocked by the current server settings.",
+                    });
+                }
+                const currentUserTracks = getUserQueueTracks(player, userId);
+                if (
+                    settings.maxUserTracks != null &&
+                    currentUserTracks.length >= settings.maxUserTracks
+                ) {
+                    return interaction.editReply({
+                        content: `❌ You have reached the limit of ${settings.maxUserTracks} queued tracks.`,
+                    });
+                }
+                if (
+                    settings.maxUserTracksLength &&
+                    currentUserTracks.reduce(
+                        (total, queuedTrack) => total + (Number(queuedTrack.info?.length) || 0),
+                        0
+                    ) + (Number(track.info.length) || 0) > settings.maxUserTracksLength
+                ) {
+                    return interaction.editReply({
+                        content: "❌ This track would exceed your queued playback-time limit.",
+                    });
+                }
                 const shouldStart = !player.playing && !player.paused;
-                player.queue.add(track);
+                enqueuePlaybackTracks(player, [track], playbackOptions);
+                if (playbackOptions.leaveAfterQueueEnd) {
+                    player.leaveAfterQueueEnd = true;
+                }
                 interaction.playbackQueryQueued = true;
                 if (interaction.onPlaybackQueued) {
                     await interaction.onPlaybackQueued(interaction, client);
@@ -713,6 +1109,7 @@ module.exports = {
                     const displayName = getSpotifyTrackDisplayName(track);
 
                     const embed = buildAddedTrackEmbed(client, interaction.user, {
+                        sourceEmoji: getTrackSourceEmoji(client, player, track),
                         trackValue: track.info.spotifyUrl
                             ? `[${displayName}](${track.info.spotifyUrl})`
                             : displayName,
@@ -745,7 +1142,7 @@ module.exports = {
                     error: exception,
                 });
                 return interaction.editReply({
-                    embeds: [buildPlayErrorEmbed()],
+                    embeds: [buildPlayErrorEmbed(null, trimmedQuery)],
                 });
             }
         } catch (error) {
@@ -761,7 +1158,7 @@ module.exports = {
                 error,
             });
             return interaction.editReply({
-                embeds: [buildPlayErrorEmbed(failureTrack)],
+                embeds: [buildPlayErrorEmbed(failureTrack, query)],
             });
         }
     },

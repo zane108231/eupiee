@@ -12,6 +12,7 @@ const { randomBytes } = require("crypto");
 const { getDB } = require("../utils/database");
 const { getGuildData } = require("../utils/mongoGuildData");
 const { startIfIdle } = require("../utils/playback");
+const { persistPlayer } = require("../utils/playbackRecovery");
 const {
     createNoBotInVoiceEmbed,
     replyNotInVoiceChannel,
@@ -20,10 +21,29 @@ const {
 } = require("../utils/permissions");
 const coordinator = require("../utils/mongoCoordinator");
 const { resolveSpotifyTrackAudio } = require("../utils/search");
+const {
+    addPlaybackSlashOptions,
+    enqueuePlaybackTracks,
+    preparePlaybackTracks,
+    readPlaybackArguments,
+} = require("../utils/playbackOptions");
 
 const PAGE_SIZE = 10;
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const sessions = new Map();
+const PLAYBACK_OPTIONS = [
+    "sort",
+    "start",
+    "end",
+    "all",
+    "shuffle",
+    "reverse",
+    "insert",
+    "now",
+    "remove",
+    "single",
+    "select",
+];
 
 function getTrackTitle(track) {
     return String(track.spotifyTitle || track.title || "Unknown track");
@@ -258,8 +278,16 @@ async function handleInteraction(interaction) {
         player.textChannel = interaction.channel.id;
         player.assignedTextChannel = interaction.channel.id;
         coordinator.setSessionChannel(voiceChannelId, interaction.channel.id);
-        player.queue.add(track);
+        const prepared = preparePlaybackTracks([track], session.options);
+        if (prepared.error) {
+            return interaction.followUp({
+                content: prepared.error,
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+        enqueuePlaybackTracks(player, prepared.tracks, session.options);
         await startIfIdle(player);
+        await persistPlayer(targetClient, player);
         return interaction.followUp({
             content: `Added **${getTrackTitle(selectedTrack)} by ${getTrackArtist(selectedTrack)}** to the queue.`,
             flags: MessageFlags.Ephemeral,
@@ -274,11 +302,34 @@ async function handleInteraction(interaction) {
 }
 
 module.exports = {
-    data: new SlashCommandBuilder()
-        .setName("playrecent")
-        .setDescription("Browse and play one of your recently played tracks"),
+    aliases: ["pr"],
+    data: addPlaybackSlashOptions(
+        new SlashCommandBuilder()
+            .setName("playrecent")
+            .setDescription("Browse and play one of your recently played tracks"),
+        PLAYBACK_OPTIONS
+    ),
 
     async execute(interaction, client) {
+        const parsed = readPlaybackArguments(
+            interaction,
+            PLAYBACK_OPTIONS
+        );
+        if (parsed.error) {
+            return interaction.reply({
+                content: parsed.error,
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+        if (
+            (parsed.options.all && parsed.options.single) ||
+            (parsed.options.all && parsed.options.select)
+        ) {
+            return interaction.reply({
+                content: "Use `--all` with neither `--single` nor `--select`.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
         const voiceChannel = interaction.member?.voice?.channel;
         if (!voiceChannel) {
             return replyNotInVoiceChannel(interaction);
@@ -298,10 +349,10 @@ module.exports = {
         const recent = await getDB()
             .collection("recentTracks")
             .findOne({ userId: interaction.user.id });
-        const tracks = Array.isArray(recent?.tracks)
+        const recentTracks = Array.isArray(recent?.tracks)
             ? [...recent.tracks].reverse()
             : [];
-        if (!tracks.length) {
+        if (!recentTracks.length) {
             return interaction.reply({
                 content: "You don't have any recently played tracks saved yet.",
                 flags: MessageFlags.Ephemeral,
@@ -317,10 +368,79 @@ module.exports = {
             });
         }
 
+        const orderedTracks = preparePlaybackTracks(
+            recentTracks.map((track) => ({
+                recentTrack: track,
+                info: {
+                    title: getTrackTitle(track),
+                    author: getTrackArtist(track),
+                    length: Number(track.length) || 0,
+                },
+            })),
+            parsed.options
+        );
+        if (orderedTracks.error) {
+            return interaction.reply({
+                content: orderedTracks.error,
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+        const tracks = orderedTracks.tracks.map((track) => track.recentTrack);
+
+        if (parsed.options.all || parsed.options.single) {
+            const action = tracks.length > 1 ? "add playlist" : "add track";
+            if (!(await canUseMusicAction(interaction.member, player, action))) {
+                return interaction.reply({
+                    content: denyMusicMessage(interaction.guild.id, action),
+                    flags: MessageFlags.Ephemeral,
+                });
+            }
+
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            const queuedTracks = [];
+            for (const savedTrack of tracks) {
+                const query = savedTrack.spotifyUrl || savedTrack.uri;
+                if (!query) continue;
+                const result = await assignedClient.riffy.resolve({
+                    query,
+                    requester: interaction.user,
+                });
+                let track = result?.tracks?.[0] || null;
+                if (track) {
+                    track = await resolveSpotifyTrackAudio(
+                        assignedClient.riffy,
+                        track,
+                        interaction.user
+                    );
+                }
+                if (track) {
+                    track.info.requester = interaction.user;
+                    queuedTracks.push(track);
+                }
+            }
+            const prepared = preparePlaybackTracks(
+                queuedTracks,
+                parsed.options
+            );
+            if (prepared.error) {
+                return interaction.editReply({ content: prepared.error });
+            }
+            player.textChannel = interaction.channel.id;
+            player.assignedTextChannel = interaction.channel.id;
+            coordinator.setSessionChannel(voiceChannel.id, interaction.channel.id);
+            enqueuePlaybackTracks(player, prepared.tracks, parsed.options);
+            await startIfIdle(player);
+            await persistPlayer(assignedClient, player);
+            return interaction.editReply({
+                content: `Added **${prepared.tracks.length}** recently played track(s) to the queue.`,
+            });
+        }
+
         const token = randomBytes(8).toString("hex");
         const session = {
             token,
             tracks,
+            options: parsed.options,
             userId: interaction.user.id,
             guildId: interaction.guild.id,
             botId,

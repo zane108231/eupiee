@@ -13,6 +13,7 @@ euphire is a Discord music bot with queue management, multi-guild Lavalink suppo
 - Automatic Lavalink backup failover, with active players moved back to the primary node when it reconnects
 - Lavalink connection changes are logged to `STATUS_WEBHOOK_URL`; set `LAVALINK_BACKUP_PASSWORD` in the deployment environment to override the backup node's default credential
 - Supports queue management, shuffle, seek, volume, loop, and now playing
+- `/play` (or `e!p <YouTube URL>`) accepts YouTube video URLs, including `youtube.com` and `youtu.be` links. Last.fm track pages are information pages, not playable audio sources.
 - Built-in commands for help, bot stats, and track information
 - Server-local Euphie model milestone after 100 hours of active listening (`/modelstats`, `/modelchannel`, and `/setmodel`; bot-owner only); `/botprofile copy` and `/botprofile reset` manage the server-specific profile, the current model can upload an avatar with `/modelprofile`, and the developer can configure profiles with `/developerprofile`
 - Developer-only `/waitingroom set`, `/waitingroom enable`, `/waitingroom disable`, and `/waitingroom status` manage a per-server text-channel status board showing which Euphie instances are in use and their session DJs. The board uses plain-text names without user mentions; idle bots no longer join a standby voice channel.
@@ -63,7 +64,7 @@ docker compose logs -f euphire
    - Update `host`, `port`, `password`, and `secure` in `config.js`.
    - Ensure your Lavalink server is running and reachable.
 
-`e!playlistsearch` accepts a Spotify playlist URL. The bot uses Lavalink to resolve its tracks and searches YouTube for playable audio. Playlist-name search requires a separate Spotify API service and is not included in the bot.
+`e!playlistsearch` accepts a Spotify playlist URL or a playlist name. The bot uses Lavalink to resolve playlist tracks and searches YouTube for playable audio. Playlist-name search requires the companion `spotify-api` service: start it with `node spotify-api/server.js` (port `8080` by default), or set `SPOTIFY_API_URL` to the service's base URL.
 
 The `e!lyrics` command searches Genius. Add a Genius API access token to `.env` so search continues to work when Genius blocks unauthenticated requests:
 

@@ -5,7 +5,7 @@ const { getGuildData } = require("../utils/mongoGuildData");
 const { startAutoplayIfIdle } = require("../utils/autoplay");
 
 module.exports = {
-    aliases: ["ap"],
+    aliases: ["ap", "auto play toggle", "autoplaytoggle"],
     data: new SlashCommandBuilder()
         .setName("autoplay")
         .setDescription("Toggle autoplay mode"),

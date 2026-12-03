@@ -1,4 +1,15 @@
 const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require("discord.js");
+const { createSearch } = require("../utils/spotifyCatalogSelection");
+const {
+    buildPlaylistTrackSelectionPayload,
+    createPlaylistSelection,
+} = require("../utils/playlistSelection");
+const {
+    addPlaybackSlashOptions,
+    getSearchSource,
+    preparePlaybackTracks,
+    readPlaybackArguments,
+} = require("../utils/playbackOptions");
 const {
     ensurePlayer,
     markIntentionalDisconnect,
@@ -14,16 +25,20 @@ const {
 const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
 const coordinator = require("../utils/mongoCoordinator");
 const { searchYoutubeTrack, resolveSpotifyTrackAudio } = require("../utils/search");
-const { getSpotifyPlaylistMetadata } = require("../utils/spotifyPlaylistSearch");
-const { createCouldNotPlayEmbed } = require("../utils/components");
+const {
+    getSpotifyPlaylistMetadata,
+    getSpotifyPlaylistPageTracks,
+} = require("../utils/spotifyPlaylistSearch");
+const {
+    createCouldNotPlayEmbed,
+    getTrackSourceEmoji,
+} = require("../utils/components");
 const {
     getSpotifyTrackDisplayName,
     setTrackDisplayMetadata,
     findSpotifyTrackMetadata,
     applySpotifyTrackMetadata,
 } = require("../utils/search");
-
-const SPOTIFY_ICON_URL = "https://cdn.discordapp.com/emojis/1570011075167002674.png";
 
 function formatDurationLeadingZero(ms) {
     if (!ms || isNaN(ms)) return "00:00";
@@ -50,30 +65,51 @@ function buildSearchErrorEmbed(track = null) {
     return createCouldNotPlayEmbed(track);
 }
 
+const INSERT_OPTIONS = [
+    "sort",
+    "start",
+    "end",
+    "page",
+    "shuffle",
+    "reverse",
+    "now",
+    "search",
+    "remove",
+    "single",
+    "select",
+    "search-type",
+];
+
 module.exports = {
     aliases: ["ins"],
-    data: new SlashCommandBuilder()
-        .setName("insert")
-        .setDescription("Insert a track right after the one that is currently playing")
-        .addStringOption((opt) =>
-            opt.setName("query").setDescription("Song name or URL").setRequired(true)
-        ),
+    data: addPlaybackSlashOptions(
+        new SlashCommandBuilder()
+            .setName("insert")
+            .setDescription("Insert a track right after the one that is currently playing")
+            .addStringOption((opt) =>
+                opt.setName("query").setDescription("Song name or URL").setRequired(true)
+            ),
+        INSERT_OPTIONS
+    ),
 
     async execute(interaction, client) {
-        const query = interaction.options.getString("query");
+        const parsed = readPlaybackArguments(
+            interaction,
+            INSERT_OPTIONS
+        );
+        const query = parsed.query;
+        if (parsed.error) {
+            return interaction.reply({
+                content: parsed.error,
+                flags: MessageFlags.Ephemeral,
+            });
+        }
         if (!query) {
             return interaction.reply({
                 content: "❌ Usage: `e!insert <song name or URL>`",
                 flags: MessageFlags.Ephemeral,
             });
         }
-        if (/(?:youtube\.com|youtu\.be)/i.test(query)) {
-            return interaction.reply({
-                content: "❌ YouTube links are currently not supported.",
-                flags: MessageFlags.Ephemeral,
-            });
-        }
-
         const member = interaction.member;
         if (!member.voice?.channel) {
             return replyNotInVoiceChannel(interaction);
@@ -162,6 +198,12 @@ module.exports = {
                 requesterId: interaction.user.id,
             });
             playerReady = true;
+            if (!(await canUseMusicAction(member, player, "index queue"))) {
+                await releaseNewReservation();
+                return interaction.editReply(
+                    buildMissingPermissionResponse("index queue", "session")
+                );
+            }
             guildData.cannotSendPlayer = false;
             setAnnounceChannel(player, guildData, interaction.channel.id);
             await coordinator.markBotActive(sessionOwner, voiceChannelId);
@@ -174,7 +216,10 @@ module.exports = {
 
             const result = await targetRiffy.resolve({
                 query: query.trim(),
-                source: "spsearch",
+                source: getSearchSource(
+                    parsed.options["search-type"],
+                    "spsearch"
+                ),
                 requester: interaction.user,
             });
 
@@ -184,13 +229,72 @@ module.exports = {
                 loadType === "playlist_loaded" ||
                 loadType === "PLAYLIST_LOADED"
             ) {
-                if (!(await canUseMusicAction(member, player, "add playlist"))) {
+                const playlistUrl = query.trim();
+                if (parsed.options.select && parsed.options.single) {
                     await releaseNewReservation();
+                    return interaction.editReply({
+                        content: "Use either `--select` or `--single`, not both.",
+                    });
+                }
+                if (parsed.options.select) {
+                    await releaseNewReservation();
+                    const selection = await createPlaylistSelection(
+                        targetClient,
+                        interaction,
+                        playlistUrl,
+                        { ...parsed.options, insert: true }
+                    );
+                    if (selection.error) {
+                        return interaction.editReply({
+                            content: selection.error,
+                        });
+                    }
+                    if (!selection.tracks.length) {
+                        return interaction.editReply({
+                            content: "No playable tracks were found in that playlist.",
+                        });
+                    }
                     return interaction.editReply(
-                        buildMissingPermissionResponse("add playlist", "session")
+                        buildPlaylistTrackSelectionPayload(selection)
                     );
                 }
-                const playlistUrl = query.trim();
+
+                let playlistTracks = tracks || [];
+                let playlistOptions = parsed.options;
+                const requestedPage = Number(parsed.options.page);
+                if (
+                    requestedPage > 1 &&
+                    /^https?:\/\/(?:www\.)?open\.spotify\.com\/.*playlist\//i.test(
+                        playlistUrl
+                    ) &&
+                    playlistTracks.length < requestedPage * 100
+                ) {
+                    try {
+                        playlistTracks = await getSpotifyPlaylistPageTracks(
+                            targetRiffy,
+                            interaction.user,
+                            playlistUrl,
+                            requestedPage
+                        );
+                        playlistOptions = { ...parsed.options };
+                        delete playlistOptions.page;
+                    } catch (error) {
+                        await releaseNewReservation();
+                        return interaction.editReply({
+                            content: `Could not load Spotify playlist page ${requestedPage}: ${error.message}`,
+                        });
+                    }
+                }
+                const preparedPlaylist = preparePlaybackTracks(
+                    playlistTracks,
+                    playlistOptions
+                );
+                if (preparedPlaylist.error) {
+                    await releaseNewReservation();
+                    return interaction.editReply({
+                        content: preparedPlaylist.error,
+                    });
+                }
                 let spotifyPlaylistMetadata = null;
                 if (/^https?:\/\/(?:www\.)?open\.spotify\.com\/.*playlist\//i.test(playlistUrl)) {
                     try {
@@ -206,7 +310,7 @@ module.exports = {
 
                 const playableTracks = [];
                 let failedTrackCount = 0;
-                for (const track of tracks || []) {
+                for (const track of preparedPlaylist.tracks) {
                     let playableTrack = track;
                     if (
                         String(track?.info?.sourceName || "").toLowerCase() ===
@@ -271,6 +375,7 @@ module.exports = {
                 for (const track of existingQueue) {
                     player.queue.add(track);
                 }
+                if (parsed.options.now && !wasIdle) player.stop();
                 await startIfIdle(player);
 
                 const playlistName =
@@ -362,10 +467,26 @@ module.exports = {
                 loadType === "SEARCH_RESULT" ||
                 loadType === "TRACK_LOADED"
             ) {
-                if (!(await canUseMusicAction(member, player, "add track"))) {
+                if (parsed.options.search && tracks.length > 1) {
                     await releaseNewReservation();
-                    return interaction.editReply(
-                        buildMissingPermissionResponse("add track", "session")
+                    return createSearch(
+                        interaction,
+                        "spotify-track-search",
+                        query,
+                        tracks.map((track) => ({
+                            name:
+                                track.info.spotifyTitle ||
+                                track.info.title ||
+                                "Unknown track",
+                            artist:
+                                track.info.spotifyArtist ||
+                                track.info.author ||
+                                "Unknown artist",
+                            url: track.info.uri || null,
+                            query: `${track.info.spotifyTitle || track.info.title || ""} ${track.info.spotifyArtist || track.info.author || ""}`.trim(),
+                            durationMs: track.info.length || 0,
+                        })),
+                        { ...parsed.options, insert: true }
                     );
                 }
                 let track = tracks[0];
@@ -398,12 +519,24 @@ module.exports = {
                 );
                 applySpotifyTrackMetadata(track, spotifyMetadata);
                 track.info.requester = interaction.user;
+                const prepared = preparePlaybackTracks(
+                    [track],
+                    parsed.options
+                );
+                if (prepared.error) {
+                    await releaseNewReservation();
+                    return interaction.editReply({
+                        content: prepared.error,
+                    });
+                }
+                track = prepared.tracks[0];
 
                 const wasIdle = !player.playing && !player.paused;
                 const queueArray = [...player.queue];
                 player.queue.clear();
                 player.queue.add(track);
                 queueArray.forEach((queuedTrack) => player.queue.add(queuedTrack));
+                if (parsed.options.now && !wasIdle) player.stop();
 
                 const etaMs = wasIdle
                     ? 0
@@ -424,8 +557,8 @@ module.exports = {
                 const embed = new EmbedBuilder()
                     .setColor(0x2b2d31)
                     .setAuthor({
-                        name: "Added Track",
-                        iconURL: SPOTIFY_ICON_URL,
+                        name: `${getTrackSourceEmoji(client, player, track)} Added Track`,
+                        iconURL: client.user.displayAvatarURL(),
                     })
                     .addFields(
                         { name: "Track", value: trackValue, inline: false },

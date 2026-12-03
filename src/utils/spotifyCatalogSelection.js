@@ -149,7 +149,13 @@ function buildAlbumPayload(search, pageNumber) {
     };
 }
 
-async function createSearch(interaction, type, query, items) {
+async function createSearch(
+    interaction,
+    type,
+    query,
+    items,
+    playbackOptions = {}
+) {
     const token = randomUUID();
     const search = {
         token,
@@ -159,6 +165,7 @@ async function createSearch(interaction, type, query, items) {
         query,
         page: 1,
         items,
+        playbackOptions,
         expiresAt: new Date(Date.now() + SEARCH_TTL_MS),
     };
     await getDB().collection("playlistSelections").insertOne(search);
@@ -188,6 +195,7 @@ async function runSelectedItem(interaction, client, search, item) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     interaction.queryOverride =
         item.url || item.query || `${item.name} ${item.artist || ""}`.trim();
+    interaction.playbackOptions = search.playbackOptions || {};
     interaction.replacePlaylistSearchMessage = true;
     interaction.playlistSearchSelection = {
         name: item.name,
@@ -215,6 +223,7 @@ async function runSelectedItem(interaction, client, search, item) {
         }
     } finally {
         delete interaction.queryOverride;
+        delete interaction.playbackOptions;
         delete interaction.replacePlaylistSearchMessage;
         delete interaction.playlistSearchSelection;
         delete interaction.playlistSearchMessageUpdated;

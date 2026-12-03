@@ -1,6 +1,13 @@
 const { MessageFlags } = require("discord.js");
 const { handleButtonInteraction } = require("../handlers/buttonHandler");
 const coordinator = require("../utils/mongoCoordinator");
+const { getGuildData } = require("../utils/mongoGuildData");
+const {
+    getServerSettings,
+    getPreferredAvailableBotId,
+    isCommandDisabled,
+} = require("../utils/serverSettings");
+const { isServerAdmin } = require("../utils/permissions");
 
 /**
  * Music commands that require session routing
@@ -18,7 +25,8 @@ const MUSIC_COMMANDS = new Set([
     "top-songs", "album-info", "artist-info", "searchlyrics", "save",
     "next-up", "upcoming", "requested", "recently-played", "queue-info",
     "session-statistics", "session-information", "resume-session",
-    "transfer-ownership"
+    "transfer-ownership", "rebind", "claim-ownership", "guess-the-song",
+    "leaderboard-games", "games"
 ]);
 
 /**
@@ -59,6 +67,40 @@ module.exports = {
             const isMusic = isMusicCommand(interaction.commandName);
             const voiceChannelId = interaction.member?.voice?.channel?.id;
             const guildId = interaction.guildId || interaction.guild?.id;
+            const guildData = guildId ? getGuildData(guildId) : null;
+            const serverSettings = guildData
+                ? getServerSettings(guildData)
+                : null;
+            const currentSessionOwner = voiceChannelId
+                ? coordinator.resolveSessionOwner(
+                      voiceChannelId,
+                      interaction.guild
+                  )
+                : null;
+            const ownedSessionElsewhere =
+                isMusic &&
+                !serverSettings?.multiBotOwnership &&
+                interaction.commandName !== "join" &&
+                voiceChannelId &&
+                !currentSessionOwner
+                    ? coordinator.getUserSessionInGuild(
+                          interaction.user.id,
+                          guildId,
+                          voiceChannelId
+                      )
+                    : null;
+            const ownedSessionForJoin =
+                isMusic &&
+                !serverSettings?.multiBotOwnership &&
+                interaction.commandName === "join" &&
+                voiceChannelId &&
+                !currentSessionOwner
+                    ? coordinator.getUserSessionInGuild(
+                          interaction.user.id,
+                          guildId,
+                          voiceChannelId
+                      )
+                    : null;
 
             if (
                 command.primaryOnly &&
@@ -66,39 +108,58 @@ module.exports = {
             ) {
                 return;
             }
-            if (
-                isMusic &&
-                interaction.commandName !== "join" &&
-                voiceChannelId &&
-                !coordinator.resolveSessionOwner(
-                    voiceChannelId,
-                    interaction.guild
-                ) &&
-                coordinator.getUserSessionInGuild(
-                    interaction.user.id,
-                    guildId,
-                    voiceChannelId
-                )
-            ) {
+            if (ownedSessionElsewhere) {
                 const {
                     createOwnedSessionElsewherePayload,
                 } = require("../utils/components");
                 return interaction.reply({
-                    ...createOwnedSessionElsewherePayload(),
+                    ...createOwnedSessionElsewherePayload(
+                        ownedSessionElsewhere.voiceChannelId
+                    ),
+                    flags: MessageFlags.Ephemeral,
+                });
+            }
+            const preferredBotId =
+                isMusic && voiceChannelId && serverSettings && !currentSessionOwner
+                    ? getPreferredAvailableBotId(serverSettings, coordinator, guildId)
+                    : null;
+            const shouldHandle = ownedSessionForJoin
+                ? botId === ownedSessionForJoin.botId
+                : preferredBotId
+                  ? botId === preferredBotId
+                  : coordinator.shouldHandleCommand(
+                        botId,
+                        guildId,
+                        voiceChannelId,
+                        isMusic
+                    );
+            if (
+                !command.primaryOnly &&
+                !shouldHandle &&
+                !ownedSessionForJoin
+            ) {
+                // This bot should not respond - let the correct bot handle it
+                return;
+            }
+
+            if (serverSettings && isCommandDisabled(guildData, command.data.name)) {
+                return interaction.reply({
+                    content: `The \`${command.data.name}\` command is disabled in this server.`,
                     flags: MessageFlags.Ephemeral,
                 });
             }
             if (
-                !command.primaryOnly &&
-                !coordinator.shouldHandleCommand(
-                    botId,
-                    guildId,
-                    voiceChannelId,
-                    isMusic
-                )
+                isMusic &&
+                voiceChannelId &&
+                serverSettings?.sessionLocked &&
+                command.data.name !== "claim-ownership" &&
+                coordinator.getSessionDJ(voiceChannelId) !== interaction.user.id &&
+                !isServerAdmin(interaction.member)
             ) {
-                // This bot should not respond - let the correct bot handle it
-                return;
+                return interaction.reply({
+                    content: "This music session is locked to the session owner and server administrators.",
+                    flags: MessageFlags.Ephemeral,
+                });
             }
 
             try {

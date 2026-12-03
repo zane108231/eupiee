@@ -6,6 +6,7 @@ const { requireMusicAction } = require("../utils/permissions");
 const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
 const { getTopTracks, endSession } = require("../utils/mongoStats");
 const { getDB } = require("../utils/database");
+const { parseTimeToMs } = require("../utils/playbackOptions");
 const coordinator = require("../utils/mongoCoordinator");
 const {
     startIfIdle,
@@ -13,6 +14,7 @@ const {
     setPlayerPauseTimeout,
     markPlayerPositionUpdated,
     getLivePlayerPosition,
+    setTrackPlaybackEndTimer,
 } = require("../utils/playback");
 
 const COMMANDS = [
@@ -85,10 +87,79 @@ const MULTI_WORD_ALIASES = [
     ["queue info", "queue-info"],
     ["queue information", "queue-info"],
     ["session statistics", "session-statistics"],
+    ["sessionstatistics", "session-statistics"],
     ["session information", "session-information"],
     ["transfer ownership", "transfer-ownership"],
     ["transferownership", "transfer-ownership"],
 ];
+
+const ADDITIONAL_ALIASES = [
+    ["backwards", "backward"],
+    ["bw", "backward"],
+    ["end position", "end-time"],
+    ["endposition", "end-time"],
+    ["trim end", "end-time"],
+    ["endtime", "end-time"],
+    ["trimend", "end-time"],
+    ["forwards", "forward"],
+    ["fw", "forward"],
+    ["unpause", "resume"],
+    ["start position", "start-time"],
+    ["startposition", "start-time"],
+    ["trim start", "start-time"],
+    ["starttime", "start-time"],
+    ["trimstart", "start-time"],
+    ["jump to", "skip-to"],
+    ["skipto", "skip-to"],
+    ["jumpto", "skip-to"],
+    ["jump", "skip-to"],
+    ["voteskip", "vote-skip"],
+    ["restart", "restart-queue"],
+    ["start over", "restart-queue"],
+    ["startover", "restart-queue"],
+    ["select randomly", "select-random"],
+    ["selectrandomly", "select-random"],
+    ["selectrandom", "select-random"],
+    ["shuffle repeat toggle", "shuffle-repeat"],
+    ["shufflerepeat toggle", "shuffle-repeat"],
+    ["shuffle on repeat", "shuffle-repeat"],
+    ["shufflerepeat", "shuffle-repeat"],
+    ["removeafterplayed", "remove-after-played"],
+    ["massremove", "mass-remove"],
+    ["mass rm", "mass-remove"],
+    ["massrm", "mass-remove"],
+    ["removelast", "remove-last"],
+    ["rm last", "remove-last"],
+    ["rmlast", "remove-last"],
+    ["undo", "remove-last"],
+    ["removeuser", "remove-user"],
+    ["rm user", "remove-user"],
+    ["rmuser", "remove-user"],
+    ["rr", "remove-range"],
+    ["removeabsent", "remove-absent"],
+    ["rm absent", "remove-absent"],
+    ["rmabsent", "remove-absent"],
+    ["removecurrent", "remove-current"],
+    ["rm current", "remove-current"],
+    ["rmcurrent", "remove-current"],
+    ["rm c", "remove-current"],
+    ["rmc", "remove-current"],
+    ["remove duplicate", "remove-duplicates"],
+    ["removeduplicates", "remove-duplicates"],
+    ["removeduplicate", "remove-duplicates"],
+    ["rm duplicates", "remove-duplicates"],
+    ["rm duplicate", "remove-duplicates"],
+    ["rmduplicates", "remove-duplicates"],
+    ["rmduplicate", "remove-duplicates"],
+    ["removekeyword", "remove-keyword"],
+    ["rm keyword", "remove-keyword"],
+    ["rmkeyword", "remove-keyword"],
+    ["prev", "previous"],
+    ["back", "previous"],
+    ["order", "reorder"],
+];
+
+MULTI_WORD_ALIASES.push(...ADDITIONAL_ALIASES);
 
 function getValue(interaction) {
     const args = interaction.args || [];
@@ -108,20 +179,80 @@ function formatDuration(ms) {
         : `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
 }
 
-function parseTime(value) {
-    const raw = String(value || "").trim();
-    if (!raw) return null;
-    if (/^\d+(?:\.\d+)?$/.test(raw)) return Number(raw) * 1000;
-    const parts = raw.split(":");
-    if (parts.length < 2 || parts.length > 3 || parts.some((part) => !/^\d+(?:\.\d+)?$/.test(part))) {
-        return null;
+function buildSessionStatistics({
+    sessionCreatedAt,
+    now,
+    sessionStats,
+    activeTrackMs = 0,
+    activeListeners = [],
+}) {
+    const createdAt = sessionCreatedAt instanceof Date
+        ? sessionCreatedAt.getTime()
+        : Number(sessionCreatedAt);
+    const elapsedMs = Number.isFinite(createdAt)
+        ? Math.max(0, now - createdAt)
+        : 0;
+    const totalTrackPlaytimeMs =
+        Math.max(0, Number(sessionStats?.totalTrackPlaytimeMs) || 0) +
+        Math.max(0, Number(activeTrackMs) || 0);
+    const tracksPlayed = Math.max(0, Number(sessionStats?.tracksPlayed) || 0);
+    const listenerTimes = new Map();
+    const storedListeners = sessionStats?.listeners;
+
+    if (storedListeners && typeof storedListeners === "object") {
+        for (const [key, listener] of Object.entries(storedListeners)) {
+            const userId = String(listener?.userId || key);
+            listenerTimes.set(
+                userId,
+                Math.max(0, Number(listener?.listenedMs) || 0)
+            );
+        }
     }
-    const numbers = parts.map(Number);
-    const seconds = numbers.pop();
-    const minutes = numbers.pop();
-    const hours = numbers.pop() || 0;
-    if (seconds >= 60 || (parts.length === 3 && minutes >= 60)) return null;
-    return ((hours * 60 + minutes) * 60 + seconds) * 1000;
+
+    for (const listener of activeListeners) {
+        const userId = String(listener.userId);
+        const listenedMs = Math.max(0, Number(listener.listenedMs) || 0);
+        listenerTimes.set(
+            userId,
+            (listenerTimes.get(userId) || 0) + listenedMs
+        );
+    }
+
+    const qualifiedListeners = [...listenerTimes.entries()]
+        .filter(([, listenedMs]) => listenedMs >= 5000);
+    const totalListenerTimeMs = qualifiedListeners.reduce(
+        (total, [, listenedMs]) => total + listenedMs,
+        0
+    );
+    const mostTimeListened = qualifiedListeners
+        .slice()
+        .sort((a, b) => b[1] - a[1])[0];
+    const mostPlayedTracks = Object.values(sessionStats?.tracks || {})
+        .filter((track) => Number(track?.playCount) > 0)
+        .sort((a, b) => Number(b.playCount) - Number(a.playCount))
+        .slice(0, 3);
+
+    return {
+        totalTrackPlaytimeMs,
+        tracksPlayed,
+        averageTimePlayedMs: tracksPlayed
+            ? totalTrackPlaytimeMs / tracksPlayed
+            : 0,
+        totalListeners: qualifiedListeners.length,
+        averageListeningTimeMs: qualifiedListeners.length
+            ? totalListenerTimeMs / qualifiedListeners.length
+            : 0,
+        timeSinceCreatedMs: elapsedMs,
+        percentagePlaying: elapsedMs
+            ? Math.min(100, (totalTrackPlaytimeMs / elapsedMs) * 100)
+            : 0,
+        mostTimeListened,
+        mostPlayedTracks,
+    };
+}
+
+function parseTime(value) {
+    return parseTimeToMs(value);
 }
 
 function queueArray(player) {
@@ -192,11 +323,19 @@ function requiredPermission(action) {
     return "update_state";
 }
 
-async function executeTrackState(action, interaction, client, player, value) {
+async function executeTrackState(
+    action,
+    interaction,
+    client,
+    player,
+    value,
+    forcePause = false
+) {
     const track = player.current;
     if (!track) return reply(interaction, "There is no track currently playing.");
     if (action === "pause" || action === "resume") {
-        const shouldPause = action === "pause" ? !player.paused : false;
+        const shouldPause =
+            action === "pause" ? (forcePause ? true : !player.paused) : false;
         if (Boolean(player.paused) === shouldPause) {
             return replyTrackPlaybackState(
                 interaction,
@@ -225,7 +364,34 @@ async function executeTrackState(action, interaction, client, player, value) {
         );
     }
 
-    const raw = value.split(/\s+/)[0];
+    const raw = value.trim();
+    const resetRange =
+        ["start-time", "end-time"].includes(action) &&
+        raw.toLowerCase() === "reset";
+    if (resetRange) {
+        const playbackOptions = track.info.playbackOptions || {};
+        if (action === "start-time") {
+            delete playbackOptions.startMs;
+            await player.seek(0);
+            markPlayerPositionUpdated(player, 0);
+        } else {
+            delete playbackOptions.endMs;
+            delete playbackOptions.rangeEnded;
+            setTrackPlaybackEndTimer(player, track);
+        }
+        if (Object.keys(playbackOptions).length) {
+            track.info.playbackOptions = playbackOptions;
+        } else {
+            delete track.info.playbackOptions;
+        }
+        await persistQueue(client, player);
+        return reply(
+            interaction,
+            action === "start-time"
+                ? "The track start position has been reset."
+                : "The track end position has been reset."
+        );
+    }
     const parsedTime = raw ? parseTime(raw) : null;
     if (!raw && ["start-time", "end-time"].includes(action)) {
         return reply(interaction, `Usage: \`${action.replace("-", " ")} <time>\`.`);
@@ -245,9 +411,33 @@ async function executeTrackState(action, interaction, client, player, value) {
     if (position < 0 || (length && position > length)) {
         return reply(interaction, `Position must be between 00:00 and ${formatDuration(length)}.`);
     }
-    await player.seek(position);
-    markPlayerPositionUpdated(player, position);
-    await persistQueue(interaction.client || {}, player);
+    const playbackOptions = track.info.playbackOptions || {};
+    if (action === "start-time") {
+        const endMs = Number(playbackOptions.endMs) || 0;
+        if (endMs && position >= endMs) {
+            return reply(interaction, "The start position must be before the end position.");
+        }
+        playbackOptions.startMs = position;
+        playbackOptions.rangeEnded = false;
+        await player.seek(position);
+        markPlayerPositionUpdated(player, position);
+    } else if (action === "end-time") {
+        const startMs = Number(playbackOptions.startMs) || 0;
+        if (position <= startMs) {
+            return reply(interaction, "The end position must be after the start position.");
+        }
+        playbackOptions.endMs = position;
+        playbackOptions.rangeEnded = false;
+        track.info.playbackOptions = playbackOptions;
+        setTrackPlaybackEndTimer(player, track);
+    } else {
+        await player.seek(position);
+        markPlayerPositionUpdated(player, position);
+    }
+    if (Object.keys(playbackOptions).length) {
+        track.info.playbackOptions = playbackOptions;
+    }
+    await persistQueue(client, player);
     return reply(interaction, `Track position set to **${formatDuration(position)}**.`);
 }
 
@@ -258,9 +448,51 @@ async function executeQueueAction(action, interaction, client, player, value) {
     const guildData = getGuildData(interaction.guild.id);
 
     if (action === "skip-to") {
-        const position = Number(args[0]);
+        const firstOnly = args.includes("--first");
+        const selectors = args.filter((arg) => arg !== "--first");
+        let target = selectors[0] || (firstOnly ? "first" : "");
+        if (target === "last" && /^-\d+$/.test(selectors[1] || "")) {
+            target = String(tracks.length + Number(selectors[1]));
+        }
+        let position;
+        if (firstOnly && selectors.length && !/^(?:first|last|[+-]?\d+)$/.test(target)) {
+            const query = selectors.join(" ").toLowerCase();
+            position = tracks.findIndex((track) =>
+                `${getTrackTitle(track)} ${track.info?.author || ""}`
+                    .toLowerCase()
+                    .includes(query)
+            ) + 1;
+            if (!position) {
+                return reply(interaction, `No queued track matched **${query}**.`);
+            }
+        } else if (target === "first") {
+            position = 1;
+        } else if (target === "last") {
+            position = tracks.length;
+        } else if (/^\+\d+$/.test(target)) {
+            position = Number(target.slice(1));
+        } else if (/^-\d+$/.test(target)) {
+            const history = guildData.previousTracks || [];
+            const historyIndex = history.length + Number(target);
+            if (historyIndex < 0 || !player.current) {
+                return reply(interaction, "There is not enough previous-track history for that position.");
+            }
+            const rewindQueue = [
+                ...history.slice(historyIndex),
+                player.current,
+                ...tracks,
+            ];
+            queue.splice(0, queue.length, ...rewindQueue);
+            guildData.previousTracks = history.slice(0, historyIndex);
+            await saveGuildData(interaction.guild.id, guildData);
+            player.stop();
+            await persistQueue(client, player);
+            return reply(interaction, `Skipping back to **${getTrackTitle(queue[0])}**.`);
+        } else {
+            position = Number(target);
+        }
         if (!Number.isInteger(position) || position < 1 || position > tracks.length) {
-            return reply(interaction, `Choose a queued track from 1 to ${tracks.length}.`);
+            return reply(interaction, `Choose a queued track from 1 to ${tracks.length}, or use \`first\` or \`last\`.`);
         }
         if (position > 1) queue.splice(0, position - 1);
         player.stop();
@@ -300,13 +532,21 @@ async function executeQueueAction(action, interaction, client, player, value) {
         return reply(interaction, `Remove after played is ${guildData.removeAfterPlayed ? "enabled" : "disabled"}.`);
     }
     if (action === "select-random") {
-        if (!tracks.length) return reply(interaction, "The queue is empty.");
-        const index = Math.floor(Math.random() * tracks.length);
-        const [selected] = queue.splice(index, 1);
-        queue.unshift(selected);
-        player.stop();
-        await persistQueue(client, player);
-        return reply(interaction, `Selected **${getTrackTitle(selected)}** at random.`);
+        const setting = args[0]?.toLowerCase();
+        if (setting && !["enable", "disable", "true", "false"].includes(setting)) {
+            return reply(interaction, "Usage: `select random [enable|disable]`.");
+        }
+        guildData.selectRandom =
+            setting === "enable" || setting === "true"
+                ? true
+                : setting === "disable" || setting === "false"
+                  ? false
+                  : !guildData.selectRandom;
+        await saveGuildData(interaction.guild.id, guildData);
+        return reply(
+            interaction,
+            `Random track selection is ${guildData.selectRandom ? "enabled" : "disabled"}.`
+        );
     }
     if (action === "sort") {
         const reverse = args.some((arg) =>
@@ -377,33 +617,63 @@ async function executeQueueAction(action, interaction, client, player, value) {
     }
     if (action === "reorder") {
         if (!tracks.length) return reply(interaction, "The queue is empty.");
-        const mode = (args[0] || "title").toLowerCase();
-        const reverse = args.includes("reverse") || args.includes("desc");
-        if (mode === "random") {
-            queue.shuffle();
-            await persistQueue(client, player);
-            return reply(interaction, "The queue has been put in random order.");
+        const restart = args.includes("--restart");
+        const upcoming = args.includes("--upcoming");
+        const order = args
+            .filter((arg) => !["--restart", "--upcoming"].includes(arg))
+            .join(" ")
+            .toLowerCase()
+            .trim() || "added first";
+        let sorted;
+        if (order === "added first") {
+            sorted = [...tracks].sort((a, b) =>
+                (Number(a.info?.addedAt) || 0) - (Number(b.info?.addedAt) || 0)
+            );
+        } else if (order === "added last") {
+            sorted = [...tracks].sort((a, b) =>
+                (Number(b.info?.addedAt) || 0) - (Number(a.info?.addedAt) || 0)
+            );
+            if (sorted.every((track) => !Number(track.info?.addedAt))) {
+                sorted.reverse();
+            }
+        } else if (order === "fair") {
+            const groups = new Map();
+            for (const track of tracks) {
+                const requesterId = getRequesterId(track) || "unknown";
+                if (!groups.has(requesterId)) groups.set(requesterId, []);
+                groups.get(requesterId).push(track);
+            }
+            sorted = [];
+            while ([...groups.values()].some((group) => group.length)) {
+                for (const group of groups.values()) {
+                    if (group.length) sorted.push(group.shift());
+                }
+            }
+        } else {
+            return reply(
+                interaction,
+                "Choose `added first`, `added last`, or `fair`; add `--restart` to skip the current track or `--upcoming` to keep it playing."
+            );
         }
-        const compare =
-            mode === "length" || mode === "duration"
-                ? (a, b) => (a.info?.length || 0) - (b.info?.length || 0)
-                : mode === "requester"
-                  ? (a, b) => getRequesterLabel(a).localeCompare(getRequesterLabel(b))
-                  : mode === "title" || mode === "alphabetical"
-                    ? (a, b) => getTrackTitle(a).localeCompare(getTrackTitle(b))
-                    : null;
-        if (!compare) return reply(interaction, "Sort by `title`, `length`, or `requester`; add `reverse` for descending order.");
-        const sorted = [...tracks].sort(compare);
-        if (reverse) sorted.reverse();
         queue.splice(0, queue.length, ...sorted);
+        if (restart && player.current) player.stop();
         await persistQueue(client, player);
-        return reply(interaction, `Queue sorted by **${mode}**${reverse ? " in reverse order" : ""}.`);
+        if (!player.current) await startIfIdle(player);
+        return reply(
+            interaction,
+            `Queue reordered by **${order}**${upcoming ? " (upcoming tracks only)" : ""}${restart ? "; playback restarted with the next track" : ""}.`
+        );
     }
     if (action === "reverse") {
         if (!tracks.length) return reply(interaction, "The queue is empty.");
+        const startOver = args[0]?.toLowerCase() !== "false";
         queue.reverse();
+        if (startOver && player.current) player.stop();
         await persistQueue(client, player);
-        return reply(interaction, "The queue order has been reversed.");
+        return reply(
+            interaction,
+            `The queue order has been reversed${startOver ? " and playback restarted from the top" : "; the current track will continue playing"}.`
+        );
     }
     if (action === "swap") {
         const [from, to] = args.map(Number);
@@ -564,14 +834,130 @@ async function executeInformation(action, interaction, client, player, value) {
         return reply(interaction, `**Queue information**\nUpcoming tracks: **${tracks.length}**\nUpcoming duration: **${formatDuration(duration)}**\nCurrent track: ${current ? getTrackLink(current) : "None"}`);
     }
     if (action === "session-statistics") {
-        const sessionId = player.currentSessionId;
-        const session = sessionId
-            ? await getDB().collection("activeSessions").findOne({ sessionId })
+        const db = getDB();
+        const now = Date.now();
+        const voiceChannelId = player.voiceChannel;
+        const [voiceSession, sessionStats] = await Promise.all([
+            db.collection("sessions").findOne(
+                { voiceChannelId },
+                { projection: { createdAt: 1 } }
+            ),
+            db.collection("voiceSessionStats").findOne({ voiceChannelId }),
+        ]);
+        const activeSession = player.currentSessionId
+            ? await db.collection("activeSessions").findOne({
+                sessionId: player.currentSessionId,
+            })
             : null;
-        const listened = Math.max(0, Number(player.position) || 0);
-        return reply(interaction, session
-            ? `**Current session statistics**\nTrack: **${session.trackTitle || getTrackTitle(current)}**\nTime elapsed: **${formatDuration(listened)}**\nQueued tracks: **${tracks.length}**`
-            : "There is no active listening-statistics session.");
+        let activeTrackMs = 0;
+        let activeListeners = [];
+
+        const activeTrackId =
+            current?.info?.uri || current?.info?.identifier || null;
+        if (
+            activeSession &&
+            current &&
+            (!activeTrackId || String(activeSession.trackId) === String(activeTrackId))
+        ) {
+            activeTrackMs = Math.max(0, getLivePlayerPosition(player));
+            const trackLength = Number(current?.info?.length);
+            if (trackLength > 0) {
+                activeTrackMs = Math.min(activeTrackMs, trackLength);
+            }
+            const participants = await db.collection("sessionParticipants")
+                .find({ sessionId: activeSession.sessionId })
+                .toArray();
+            activeListeners = participants
+                .filter((participant) => participant.userId)
+                .map((participant) => {
+                    const timeSinceJoined = participant.joinedAt
+                        ? Math.max(0, now - Number(participant.joinedAt))
+                        : 0;
+                    return {
+                        userId: participant.userId,
+                        listenedMs: Math.min(
+                            activeTrackMs,
+                            Math.max(0, Number(participant.listenedMs) || 0) +
+                                timeSinceJoined
+                        ),
+                    };
+                });
+        }
+
+        const statistics = buildSessionStatistics({
+            sessionCreatedAt:
+                voiceSession?.createdAt || player.sessionCreatedAt || now,
+            now,
+            sessionStats,
+            activeTrackMs,
+            activeListeners,
+        });
+        const mostTimeListened = statistics.mostTimeListened
+            ? `<@${statistics.mostTimeListened[0]}> — ${formatDuration(statistics.mostTimeListened[1])}`
+            : "None yet";
+        const mostPlayedTracks = statistics.mostPlayedTracks.length
+            ? statistics.mostPlayedTracks.map((track) => {
+                const title = String(track.trackTitle || track.trackId || "Unknown track")
+                    .replace(/[\r\n]/g, " ")
+                    .slice(0, 80);
+                return `**${title}** — ${Number(track.playCount) || 0} play(s)`;
+            }).join("\n")
+            : "None yet";
+
+        return interaction.reply({
+            embeds: [
+                new EmbedBuilder()
+                    .setColor(0x2b2d31)
+                    .setTitle("Session statistics")
+                    .addFields(
+                        {
+                            name: "Total track playtime",
+                            value: formatDuration(statistics.totalTrackPlaytimeMs),
+                            inline: true,
+                        },
+                        {
+                            name: "Tracks played",
+                            value: String(statistics.tracksPlayed),
+                            inline: true,
+                        },
+                        {
+                            name: "Average time played",
+                            value: formatDuration(statistics.averageTimePlayedMs),
+                            inline: true,
+                        },
+                        {
+                            name: "Total listeners",
+                            value: String(statistics.totalListeners),
+                            inline: true,
+                        },
+                        {
+                            name: "Average listening time",
+                            value: formatDuration(statistics.averageListeningTimeMs),
+                            inline: true,
+                        },
+                        {
+                            name: "Time since created",
+                            value: formatDuration(statistics.timeSinceCreatedMs),
+                            inline: true,
+                        },
+                        {
+                            name: "Percentage playing",
+                            value: `${statistics.percentagePlaying.toFixed(1)}%`,
+                            inline: true,
+                        },
+                        {
+                            name: "Most time listened",
+                            value: mostTimeListened,
+                            inline: false,
+                        },
+                        {
+                            name: "Most played tracks",
+                            value: mostPlayedTracks,
+                            inline: false,
+                        },
+                    ),
+            ],
+        });
     }
     if (action === "session-information") {
         return replySessionInformation(interaction, client, player);
@@ -847,7 +1233,20 @@ async function executeMetadata(action, interaction, client, value) {
 }
 
 async function executeFeature(action, interaction, client) {
-    const value = getValue(interaction);
+    let value = getValue(interaction);
+    const optionFlags = {
+        "skip-to": ["first"],
+        sort: ["reverse"],
+        reorder: ["restart", "upcoming"],
+    }[action] || [];
+    for (const flag of optionFlags) {
+        if (
+            interaction.options?.getBoolean?.(flag) === true &&
+            !value.split(/\s+/).includes(`--${flag}`)
+        ) {
+            value = `${value} --${flag}`.trim();
+        }
+    }
     if (action === "transfer-ownership") {
         return executeTransferOwnership(interaction, client);
     }
@@ -872,14 +1271,39 @@ async function executeFeature(action, interaction, client) {
         if (action === "top-songs" || action === "recently-played") {
             return executeInformation(action, interaction, client, null, value);
         }
-        const player = await requireMusicAction(interaction, client, "seek");
+        const isSessionInformation =
+            action === "session-statistics" ||
+            action === "session-information";
+        const player = await requireMusicAction(
+            interaction,
+            client,
+            "seek",
+            { checkPermission: !isSessionInformation }
+        );
         if (!player) return;
         return executeInformation(action, interaction, client, player, value);
     }
     const player = await requireMusicAction(interaction, client, requiredPermission(action));
     if (!player) return;
     if (["pause", "resume", "forward", "backward", "end-time", "start-time"].includes(action)) {
-        return executeTrackState(action, interaction, client, player, value);
+        const forcePause =
+            action === "pause" &&
+            (value.split(/\s+/).includes("--force") ||
+                interaction.options?.getBoolean?.("force") === true);
+        const trackStateValue = forcePause
+            ? value
+                  .split(/\s+/)
+                  .filter((argument) => argument !== "--force")
+                  .join(" ")
+            : value;
+        return executeTrackState(
+            action,
+            interaction,
+            client,
+            player,
+            trackStateValue,
+            forcePause
+        );
     }
     return executeQueueAction(action, interaction, client, player, value);
 }
@@ -902,6 +1326,39 @@ const commands = COMMANDS.map(([name, description, prefix]) => {
                 .setDescription("Position, time, user, or option")
                 .setRequired(false)
         );
+        if (name === "pause") {
+            data.addBooleanOption((option) =>
+                option
+                    .setName("force")
+                    .setDescription("Pause without toggling back to resume")
+            );
+        }
+        if (name === "skip-to") {
+            data.addBooleanOption((option) =>
+                option
+                    .setName("first")
+                    .setDescription("Use the first matching queued track")
+            );
+        }
+        if (name === "sort") {
+            data.addBooleanOption((option) =>
+                option
+                    .setName("reverse")
+                    .setDescription("Reverse the sort order")
+            );
+        }
+        if (name === "reorder") {
+            data.addBooleanOption((option) =>
+                option
+                    .setName("restart")
+                    .setDescription("Skip the current track and restart with the reordered queue")
+            );
+            data.addBooleanOption((option) =>
+                option
+                    .setName("upcoming")
+                    .setDescription("Only reorder upcoming tracks")
+            );
+        }
     }
 
     const command = {
@@ -915,6 +1372,14 @@ const commands = COMMANDS.map(([name, description, prefix]) => {
     if (name === "transfer-ownership") {
         command.aliases = ["transferownership", "to"];
     }
+    command.aliases = [
+        ...new Set([
+            ...command.aliases,
+            ...ADDITIONAL_ALIASES
+                .filter(([, commandName]) => commandName === name)
+                .map(([alias]) => alias),
+        ]),
+    ];
     return command;
 });
 
@@ -922,4 +1387,5 @@ module.exports = {
     commands,
     multiWordAliases: MULTI_WORD_ALIASES,
     replySessionInformation,
+    buildSessionStatistics,
 };

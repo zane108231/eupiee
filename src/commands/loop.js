@@ -4,7 +4,38 @@ const { requireMusicAction } = require("../utils/permissions");
 const { persistPlayer } = require("../utils/playbackRecovery");
 
 module.exports = {
-    aliases: ["repeat", "loopq", "loopqueue"],
+    aliases: [
+        "repeat",
+        "loopq",
+        "loopqueue",
+        "repeat current",
+        "repeatcurrent",
+        "loop current",
+        "loopcurrent",
+        "repeat c",
+        "repeatc",
+        "loop c",
+        "loopc",
+        "repeat disable",
+        "repeatdisable",
+        "loop disable",
+        "loopdisable",
+        "repeat off",
+        "repeatoff",
+        "loop off",
+        "loopoff",
+        "repeat queue",
+        "repeatqueue",
+        "loop queue",
+        "loop all",
+        "repeat q",
+        "loopall",
+        "repeatq",
+        "loop q",
+        "lq",
+        "rq",
+        "la",
+    ],
     data: new SlashCommandBuilder()
         .setName("loop")
         .setDescription("Toggle track or queue loop mode")
@@ -35,9 +66,11 @@ module.exports = {
             ?.trim()
             .split(/\s+/)[0]
             ?.toLowerCase();
+        const matchedAlias = String(interaction.matchedAlias || "").toLowerCase();
 
         // Check if queue loop was requested (e!loopq, e!loopqueue, e!loop q, e!loop queue, /loop mode:queue)
         const isQueueTarget =
+            ["repeat queue", "repeatqueue", "loop queue", "loopqueue", "loop all", "repeat q", "loopall", "repeatq", "loop q", "loopq", "lq", "rq", "la"].includes(matchedAlias) ||
             interaction.commandName === "loopq" ||
             rawCommand?.endsWith("loopq") ||
             rawCommand?.endsWith("loopqueue") ||
@@ -47,6 +80,7 @@ module.exports = {
 
         // Check if explicit off / none was requested
         const isExplicitOff =
+            ["repeat disable", "repeatdisable", "loop disable", "loopdisable", "repeat off", "repeatoff", "loop off", "loopoff"].includes(matchedAlias) ||
             rawFirst === "off" ||
             rawFirst === "none" ||
             rawFirst === "disable" ||

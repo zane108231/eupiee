@@ -11,10 +11,10 @@ module.exports = {
         .addIntegerOption((opt) =>
             opt
                 .setName("level")
-                .setDescription("Volume level (0-100)")
-                .setRequired(true)
+                .setDescription("Volume level (0-200)")
+                .setRequired(false)
                 .setMinValue(0)
-                .setMaxValue(100)
+                .setMaxValue(200)
         ),
 
     async execute(interaction, client) {
@@ -23,19 +23,23 @@ module.exports = {
 
         const rawLevel = interaction.options.getInteger("level");
         if (rawLevel == null) {
+            const currentVolume =
+                getGuildData(interaction.guild.id).volume ??
+                player.volume ??
+                100;
             return interaction.reply({
-                content: "❌ Usage: `!volume <0-100>`",
+                content: `Current volume: **${currentVolume}%**.`,
                 flags: MessageFlags.Ephemeral,
             });
         }
-        const level = Math.min(100, Math.max(0, rawLevel));
+        const level = Math.min(200, Math.max(0, rawLevel));
 
         const guildData = getGuildData(interaction.guild.id);
         guildData.volume = level;
         setVolumeSafe(player, level);
 
         // Build a simple volume bar
-        const filled = Math.round(level / 10);
+        const filled = Math.round(level / 20);
         const bar = "█".repeat(filled) + "░".repeat(10 - filled);
 
         const container = new ContainerBuilder();

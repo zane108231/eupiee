@@ -274,28 +274,97 @@ module.exports = {
             console.log(`[euphire] Bot ${disconnectedBotId} moved from VC ${oldState.channelId} to ${newState.channelId}`);
             const targetClient = coordinator.getClient(disconnectedBotId) || client;
             const player = targetClient.riffy?.players?.get(oldState.guild.id);
-            await coordinator.releaseBot(oldState.channelId, disconnectedBotId);
-            const targetOwner = coordinator.resolveSessionOwner(
-                newState.channelId,
-                oldState.guild
+            const targetOwner = coordinator.getSessionOwner(newState.channelId);
+            const occupiedByOtherBot = coordinator.getAllClients().some(
+                (otherClient) =>
+                    otherClient.botId !== disconnectedBotId &&
+                    coordinator.getBotVoiceChannelInGuild(
+                        otherClient.botId,
+                        oldState.guild.id
+                    ) === newState.channelId
             );
-            if (targetOwner && targetOwner !== disconnectedBotId) {
+            if (
+                (targetOwner && targetOwner !== disconnectedBotId) ||
+                occupiedByOtherBot
+            ) {
                 console.warn(
-                    `[euphire] Bot ${disconnectedBotId} moved into VC ${newState.channelId}, already owned by ${targetOwner}`
+                    `[euphire] Bot ${disconnectedBotId} moved into VC ${newState.channelId}, already owned by ${targetOwner || "another bot"}`
                 );
+                player?.setVoiceChannel(oldState.channelId);
                 return;
             }
-            const reserved = await coordinator.reserveSpecificBot(
-                newState.channelId,
-                null,
-                disconnectedBotId,
-                oldState.guild.id,
-                true
-            );
-            if (!reserved) return;
-            await coordinator.markBotActive(disconnectedBotId, newState.channelId);
+
+            let moved;
+            try {
+                moved = await coordinator.moveSession(
+                    oldState.channelId,
+                    newState.channelId,
+                    disconnectedBotId,
+                    {
+                        guildId: oldState.guild.id,
+                        channelId: player?._sessionMoveChannelId || null,
+                    }
+                );
+            } catch (error) {
+                console.error(
+                    `[euphire] Failed to update session ownership after bot ${disconnectedBotId} moved:`,
+                    error
+                );
+                player?.setVoiceChannel(oldState.channelId);
+                return;
+            }
+            if (!moved) {
+                console.error(
+                    `[euphire] Could not move session ownership from ${oldState.channelId} to ${newState.channelId}`
+                );
+                player?.setVoiceChannel(oldState.channelId);
+                return;
+            }
+
             if (player) {
                 player.voiceChannel = newState.channelId;
+                const oldChannel = oldState.guild.channels.cache.get(
+                    oldState.channelId
+                );
+                const newChannel = newState.guild.channels.cache.get(
+                    newState.channelId
+                );
+                const newHumans = getHumanVoiceMembers(
+                    newState.guild,
+                    newChannel
+                );
+                if (player.currentSessionId) {
+                    await Promise.all([
+                        ...getHumanVoiceMembers(oldState.guild, oldChannel).map(
+                            (human) =>
+                                removeSessionParticipant(
+                                    player.currentSessionId,
+                                    human.id
+                                )
+                        ),
+                        ...newHumans.map(
+                            (human) =>
+                                addSessionParticipant(
+                                    player.currentSessionId,
+                                    human.id
+                                )
+                        ),
+                    ]);
+                }
+                const guildData = getGuildData(oldState.guild.id);
+                const {
+                    clearPlayerIdleTimeout,
+                    setPlayerIdleTimeout,
+                } = require("../utils/playback");
+                clearPlayerIdleTimeout(player, guildData);
+                if (newHumans.length === 0) {
+                    setPlayerIdleTimeout(
+                        targetClient,
+                        player,
+                        guildData,
+                        "empty"
+                    );
+                }
             }
         }
     },

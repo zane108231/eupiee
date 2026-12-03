@@ -10,10 +10,27 @@ const {
 } = require("discord.js");
 const { randomUUID } = require("crypto");
 const { getDB } = require("../utils/database");
-const { getSpotifyPlaylistId } = require("../utils/spotifyPlaylistSearch");
+const {
+    getSpotifyPlaylistId,
+    searchSpotifyPlaylists,
+} = require("../utils/spotifyPlaylistSearch");
 const config = require("../../config");
+const {
+    addPlaybackSlashOptions,
+    readPlaybackArguments,
+} = require("../utils/playbackOptions");
 
 const PAGE_SIZE = 10;
+const PLAYBACK_OPTIONS = [
+    "sort",
+    "shuffle",
+    "reverse",
+    "insert",
+    "now",
+    "remove",
+    "single",
+    "select",
+];
 
 function buildPlaylistSearchPayload(search, page = 1) {
     const playlists = search.playlists || [];
@@ -167,6 +184,7 @@ async function handleInteraction(interaction, client) {
         artworkUrl: selectedPlaylist.artworkUrl,
         trackCount: selectedPlaylist.trackCount,
     };
+    interaction.playbackOptions = search.playbackOptions || {};
     interaction.replacePlaylistSearchMessage = true;
 
     try {
@@ -189,6 +207,7 @@ async function handleInteraction(interaction, client) {
     } finally {
         delete interaction.queryOverride;
         delete interaction.playlistSearchSelection;
+        delete interaction.playbackOptions;
         delete interaction.replacePlaylistSearchMessage;
         delete interaction.playlistSearchMessageUpdated;
         delete interaction.playbackQueryQueued;
@@ -196,42 +215,106 @@ async function handleInteraction(interaction, client) {
 }
 
 module.exports = {
-    data: new SlashCommandBuilder()
-        .setName("playlistsearch")
-        .setDescription("Play a Spotify playlist from its URL")
-        .addStringOption((option) =>
-            option
-                .setName("query")
-                .setDescription("Spotify playlist URL")
-                .setRequired(true)
-        ),
+    aliases: ["playlist play", "playplaylist", "playlistplay", "playlist", "pls", "pp"],
+    data: addPlaybackSlashOptions(
+        new SlashCommandBuilder()
+            .setName("playlistsearch")
+                .setDescription("Search for a playlist or play one from its URL")
+            .addStringOption((option) =>
+                option
+                    .setName("query")
+                        .setDescription("Playlist search term or Spotify playlist URL")
+                    .setRequired(true)
+            ),
+        PLAYBACK_OPTIONS
+    ),
 
     async execute(interaction, client) {
-        const query =
-            interaction.options?.getString("query") ||
-            interaction.args?.join(" ").trim();
+        const parsed = readPlaybackArguments(
+            interaction,
+            PLAYBACK_OPTIONS
+        );
+        const query = parsed.query;
+        if (parsed.error) {
+            return interaction.reply({
+                content: parsed.error,
+                flags: MessageFlags.Ephemeral,
+            });
+        }
         const playlistId = getSpotifyPlaylistId(query || "");
         if (playlistId) {
             interaction.queryOverride = `https://open.spotify.com/playlist/${playlistId}`;
+            interaction.playbackOptions = parsed.options;
             try {
                 return await require("./play").execute(interaction, client);
             } finally {
                 delete interaction.queryOverride;
+                delete interaction.playbackOptions;
             }
         }
 
         if (!query) {
             return interaction.reply({
-                content:
-                    "Usage: `e!playlistsearch <Spotify playlist URL>`",
+                content: "Usage: `e!playlistsearch <search term | Spotify playlist URL>`",
                 flags: MessageFlags.Ephemeral,
             });
         }
-        return interaction.reply({
-            content:
-                "Playlist name search is unavailable. Use a Spotify playlist URL instead.",
-            flags: MessageFlags.Ephemeral,
-        });
+
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        let playlists;
+        try {
+            playlists = await searchSpotifyPlaylists(query);
+        } catch (error) {
+            console.error("[euphire] Spotify playlist search failed:", error);
+            return interaction.editReply({
+                content:
+                    "Playlist name search is unavailable. Start the companion `spotify-api` service or configure `SPOTIFY_API_URL`.",
+            });
+        }
+        if (!playlists.length) {
+            return interaction.editReply({
+                content: `No Spotify playlists were found for **${query.slice(0, 150)}**.`,
+            });
+        }
+        if (parsed.options.sort) {
+            const mode = String(parsed.options.sort).toLowerCase();
+            if (!["title", "author", "length"].includes(mode)) {
+                return interaction.editReply({
+                    content: "Option `--sort` must be `title`, `author`, or `length`.",
+                });
+            }
+            playlists.sort((a, b) =>
+                mode === "author"
+                    ? String(a.owner || "").localeCompare(String(b.owner || ""))
+                    : mode === "length"
+                      ? (Number(a.trackCount) || 0) - (Number(b.trackCount) || 0)
+                      : String(a.name || "").localeCompare(String(b.name || ""))
+            );
+        }
+        if (parsed.options.shuffle) {
+            for (let index = playlists.length - 1; index > 0; index--) {
+                const swapIndex = Math.floor(Math.random() * (index + 1));
+                [playlists[index], playlists[swapIndex]] = [
+                    playlists[swapIndex],
+                    playlists[index],
+                ];
+            }
+        }
+        if (parsed.options.reverse) playlists.reverse();
+
+        const search = {
+            token: randomUUID(),
+            type: "spotify-playlist-search",
+            userId: interaction.user.id,
+            guildId: interaction.guildId || interaction.guild?.id,
+            query,
+            page: 1,
+            playlists,
+            playbackOptions: parsed.options,
+            expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        };
+        await getDB().collection("playlistSelections").insertOne(search);
+        return interaction.editReply(buildPlaylistSearchPayload(search, 1));
     },
 
     handleInteraction,

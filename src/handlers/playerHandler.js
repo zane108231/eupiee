@@ -1,11 +1,12 @@
-const { MessageFlags, AttachmentBuilder, ContainerBuilder, TextDisplayBuilder, EmbedBuilder } = require("discord.js");
+const { MessageFlags, AttachmentBuilder, ContainerBuilder, TextDisplayBuilder, EmbedBuilder, ChannelType } = require("discord.js");
 const { getGuildData, saveGuildData, clearUpdateInterval } = require("../utils/mongoGuildData");
+const { getEffectiveSessionSettings } = require("../utils/sessionSettings");
 const { getUserData } = require("../utils/mongoUserData");
 const {
     createNowPlayingContainer,
     createCouldNotPlayEmbed,
     getCouldNotPlayDescription,
-    getSpotifyEmoji,
+    getTrackSourceEmoji,
 } = require("../utils/components");
 const { recordIncident } = require("../utils/incidents");
 const {
@@ -15,6 +16,7 @@ const {
     clearPlayerPauseTimeout,
     setPlayerIdleTimeout,
     markPlayerPositionUpdated,
+    setTrackPlaybackEndTimer,
 } = require("../utils/playback");
 const { getHumanVoiceMembers } = require("../utils/voiceMembers");
 const { resetSessionPermissions } = require("../utils/permissions");
@@ -97,8 +99,20 @@ function isMissingPermissions(err) {
     return code === 50013 || msg.includes("Missing Permissions") || msg.includes("Missing Access");
 }
 
-async function sendQueueEmptyNotice(channel, guildId, voiceChannelId, client) {
+async function sendQueueEmptyNotice(
+    channel,
+    guildId,
+    voiceChannelId,
+    client,
+    guildData
+) {
     if (!channel) return;
+    const settings = getEffectiveSessionSettings(
+        guildData || getGuildData(guildId),
+        coordinator.getSessionDJ(voiceChannelId),
+        voiceChannelId
+    );
+    if (!settings.voiceAnnounce) return;
     
     // Check if this bot is the session owner for this voice channel
     const sessionOwner = coordinator.resolveSessionOwner(voiceChannelId, client.guilds.cache.get(guildId));
@@ -219,6 +233,7 @@ function canSendToChannel(channel) {
 
 function resolveAssignedChannel(client, player, guildData) {
     const ids = [
+        guildData?.announcementChannelId,
         player?.assignedTextChannel,
         player?.textChannel,
         player?.voiceChannel ? coordinator.getSessionChannel(player.voiceChannel) : null,
@@ -268,7 +283,7 @@ async function sendLastfmLoginPrompt(client, player, guildData, userId) {
     }
 }
 
-function buildStartedPlayingEmbed(client, player, track) {
+function buildStartedPlayingEmbed(client, player, track, settings) {
     const { title, artist } = getSpotifyTrackDisplayParts(track);
     const escapedTitle = title.replace(/[\[\]]/g, "\\$&").slice(0, 512);
     const escapedArtist = artist
@@ -282,11 +297,64 @@ function buildStartedPlayingEmbed(client, player, track) {
         ? `[${displayName}](${spotifyUrl})`
         : displayName;
 
-    return new EmbedBuilder()
+    const embed = new EmbedBuilder()
         .setColor(0x4f545c)
         .setDescription(
-            `${getSpotifyEmoji(client, player)} Started playing ${trackText}`
+            `${getTrackSourceEmoji(client, player, track)} Started playing ${trackText}`
         );
+    if (settings?.textAnnounceExtended) {
+        const info = track?.info || {};
+        const queuedTrackIndex = Array.isArray(player?.queue)
+            ? player.queue.findIndex(
+                  (queuedTrack) =>
+                      queuedTrack === track ||
+                      (queuedTrack?.track &&
+                          queuedTrack.track === track?.track) ||
+                      (queuedTrack?.info?.identifier &&
+                          queuedTrack.info.identifier === info.identifier)
+              )
+            : -1;
+        const isCurrentTrack =
+            player?.current === track ||
+            (player?.current?.track &&
+                player.current.track === track?.track) ||
+            (player?.current?.info?.identifier &&
+                player.current.info.identifier === info.identifier);
+        const queuePosition = isCurrentTrack
+            ? 1
+            : queuedTrackIndex >= 0
+              ? queuedTrackIndex + (player?.current ? 2 : 1)
+              : null;
+        const artwork =
+            info.spotifyArtworkUrl ||
+            info.artworkUrl ||
+            info.thumbnail ||
+            track?.pluginInfo?.artworkUrl;
+        if (artwork) embed.setThumbnail(artwork);
+        embed.addFields(
+            {
+                name: "Duration",
+                value: fmtDuration(info.length),
+                inline: true,
+            },
+            {
+                name: "Requested by",
+                value: info.requester?.id
+                    ? `<@${info.requester.id}>`
+                    : "Unknown",
+                inline: true,
+            },
+            {
+                name: "Position in queue",
+                value:
+                    queuePosition === null
+                        ? "Now playing"
+                        : String(queuePosition),
+                inline: true,
+            },
+        );
+    }
+    return embed;
 }
 
 function shouldAnnounceTrackStart(player, track) {
@@ -303,10 +371,10 @@ function shouldAnnounceTrackStart(player, track) {
     return !isRepeatedTrackLoop;
 }
 
-async function sendNowPlayingPayload(channel, client, player, track) {
+async function sendNowPlayingPayload(channel, client, player, track, settings) {
     try {
         return await channel.send({
-            embeds: [buildStartedPlayingEmbed(client, player, track)],
+            embeds: [buildStartedPlayingEmbed(client, player, track, settings)],
         });
     } catch (error) {
         console.error("[euphire] Failed to send started-playing embed:", error);
@@ -343,30 +411,177 @@ async function announceNowPlaying(client, player, track, guildData) {
             artist: track.info.spotifyArtist,
         });
     }
+
+    const settings = getEffectiveSessionSettings(
+        guildData,
+        coordinator.getSessionDJ(player.voiceChannel),
+        player.voiceChannel
+    );
+    await updateStageAnnouncement(client, player, announcementTrack, settings);
+    await updateVoiceStatus(client, player, announcementTrack, settings);
     const channel = resolveNowPlayingChannel(client, player, guildData);
 
-    if (!channel) {
-        console.warn(`[euphire] No channel available to send now playing for guild ${player.guildId}`);
+    if (!settings.textAnnounce || !channel) {
+        if (!channel && settings.textAnnounce) {
+            console.warn(`[euphire] No channel available to send now playing for guild ${player.guildId}`);
+        }
         return;
     }
 
+    const previousAnnouncement =
+        settings.textAnnounceAutoDelete &&
+        player.announcementMessageId &&
+        player.announcementChannelId
+            ? {
+                  channelId: player.announcementChannelId,
+                  messageId: player.announcementMessageId,
+              }
+            : null;
     const newMsg = await sendNowPlayingPayload(
         channel,
         client,
         player,
-        announcementTrack
+        announcementTrack,
+        settings
     );
     if (!newMsg) return;
 
-    player.playerMessageId = newMsg.id;
-    player.playerChannelId = channel.id;
+    if (previousAnnouncement) {
+        let previousChannel =
+            client.channels.cache.get(previousAnnouncement.channelId) || null;
+        if (!previousChannel && client.channels.fetch) {
+            try {
+                previousChannel = await client.channels.fetch(
+                    previousAnnouncement.channelId
+                );
+            } catch (error) {
+                console.warn(
+                    `[euphire] Could not fetch previous announcement channel ${previousAnnouncement.channelId}:`,
+                    error.message
+                );
+            }
+        }
+        if (previousChannel?.messages?.fetch) {
+            try {
+                const previousMessage = await previousChannel.messages.fetch(
+                    previousAnnouncement.messageId
+                );
+                await previousMessage.delete();
+            } catch (error) {
+                if (error.code !== 10008) {
+                    console.warn(
+                        `[euphire] Could not delete previous announcement ${previousAnnouncement.messageId}:`,
+                        error.message
+                    );
+                }
+            }
+        }
+    }
+
+    player.announcementMessageId = newMsg.id;
+    player.announcementChannelId = channel.id;
     player.assignedTextChannel = channel.id;
     if (player.voiceChannel) {
         coordinator.setSessionChannel(player.voiceChannel, channel.id);
     }
-    guildData.playerMessageId = newMsg.id;
-    guildData.playerChannelId = channel.id;
-    guildData.cannotSendPlayer = false;
+}
+
+async function updateStageAnnouncement(client, player, track, settings) {
+    if (!settings.stageAnnounce || !player.voiceChannel) {
+        return;
+    }
+    const channel = client.channels.cache.get(player.voiceChannel);
+    if (!channel || channel.type !== ChannelType.GuildStageVoice) return;
+    const topic = formatAnnouncementTemplate(
+        settings.stageAnnounceTemplate || "${track.title}",
+        client,
+        player,
+        track
+    );
+    try {
+        await channel.edit({ topic: topic.slice(0, 120) });
+    } catch (error) {
+        console.warn(
+            `[euphire] Could not update stage topic for ${channel.id}:`,
+            error.message
+        );
+    }
+}
+
+async function updateVoiceStatus(client, player, track, settings) {
+    if (
+        !settings.voiceStatusAnnounce ||
+        !player.voiceChannel ||
+        typeof client.rest?.put !== "function"
+    ) {
+        return;
+    }
+    const template = track
+        ? settings.voiceStatusAnnounceTemplate
+        : settings.voiceStatusDefault;
+    const status = formatAnnouncementTemplate(
+        template || "",
+        client,
+        player,
+        track
+    ).slice(0, 500);
+    try {
+        await client.rest.put(`/channels/${player.voiceChannel}/voice-status`, {
+            body: { status },
+        });
+    } catch (error) {
+        console.warn(
+            `[euphire] Could not update voice status for ${player.voiceChannel}:`,
+            error.message
+        );
+    }
+}
+
+function fmtDuration(milliseconds) {
+    const totalSeconds = Math.max(0, Math.floor((Number(milliseconds) || 0) / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatAnnouncementTemplate(template, client, player, track) {
+    const info = track?.info || {};
+    const requester =
+        info.requester && typeof info.requester === "object"
+            ? info.requester
+            : {};
+    const requesterId =
+        requester.id ||
+        (typeof info.requester === "string" ? info.requester : "");
+    const requesterName =
+        requester.globalName ||
+        requester.displayName ||
+        requester.username ||
+        "Unknown";
+    const sourceName = info.sourceName || info.source?.name || "Unknown";
+    const values = {
+        "track.title": info.title || "Unknown track",
+        "track.author": info.author || "Unknown artist",
+        "track.duration": fmtDuration(info.length),
+        "track.source.name": sourceName,
+        "track.source.icon.emoji": getTrackSourceEmoji(client, player, track),
+        "track.identifier": info.identifier || "Unknown",
+        "requester.name": requesterName,
+        "requester.tag":
+            requester.tag ||
+            (requester.username && requester.discriminator
+                ? `${requester.username}#${requester.discriminator}`
+                : requester.username) ||
+            "Unknown",
+        "requester.id": requesterId || "Unknown",
+    };
+    return String(template || "").replace(
+        /\$\{(track\.[^}]+|requester\.[^}]+)\}/g,
+        (placeholder, key) =>
+            Object.prototype.hasOwnProperty.call(values, key)
+                ? String(values[key])
+                : placeholder
+    );
 }
 
 /**
@@ -500,6 +715,10 @@ function setupPlayerHandler(client) {
                 return;
             }
 
+            if (player._commandPlaybackEndTimer) {
+                clearInterval(player._commandPlaybackEndTimer);
+                player._commandPlaybackEndTimer = null;
+            }
             markPlayerPositionUpdated(player, 0);
 
             // Check if the voice channel still exists
@@ -510,6 +729,14 @@ function setupPlayerHandler(client) {
                 player.destroy();
                 return;
             }
+
+            const playbackOptions = track.info?.playbackOptions;
+            const startMs = Number(playbackOptions?.startMs) || 0;
+            if (startMs > 0) {
+                await player.seek(startMs);
+                markPlayerPositionUpdated(player, startMs);
+            }
+            setTrackPlaybackEndTimer(player, track);
 
             const guildData = getGuildData(player.guildId);
             await require("../utils/playbackRecovery")
@@ -730,6 +957,10 @@ function setupPlayerHandler(client) {
     // NOTE: Riffy doesn't reliably emit trackEnd, so we use trackStart fallback and queueEnd instead
     client.riffy.on("trackEnd", async (player, track, payload) => {
         try {
+            if (player._commandPlaybackEndTimer) {
+                clearInterval(player._commandPlaybackEndTimer);
+                player._commandPlaybackEndTimer = null;
+            }
             const guildData = getGuildData(player.guildId);
             const queueLoopUpdate = handleQueueLoopTrackEnd(
                 player,
@@ -741,10 +972,27 @@ function setupPlayerHandler(client) {
 
             console.log("[euphire] trackEnd event fired for track:", track?.info?.title);
             let queueUpdated = queueLoopUpdate.updated;
+            const playbackOptions = track?.info?.playbackOptions;
+            const completedNaturally =
+                String(payload?.reason || "").toLowerCase() === "finished" ||
+                playbackOptions?.rangeEnded;
+            if (completedNaturally && playbackOptions?.removeFromCollection) {
+                const {
+                    collectionId,
+                    userId,
+                    trackKey,
+                } = playbackOptions.removeFromCollection;
+                await require("../commands/collection").removePlayedCollectionTrack(
+                    userId,
+                    collectionId,
+                    trackKey
+                );
+            }
             if (
-                guildData.removeAfterPlayed &&
+                (guildData.removeAfterPlayed ||
+                    playbackOptions?.removeAfterPlayed) &&
                 player.loop !== "queue" &&
-                String(payload?.reason || "").toLowerCase() === "finished" &&
+                completedNaturally &&
                 track?.info?.uri
             ) {
                 const repeatedIndex = Array.from(player.queue || []).findIndex(
@@ -758,6 +1006,16 @@ function setupPlayerHandler(client) {
             if (guildData.shuffleRepeat && player.loop === "queue" && player.queue?.length > 1) {
                 player.queue.shuffle();
                 queueUpdated = true;
+            }
+            if (guildData.selectRandom && player.queue?.length > 1) {
+                const randomIndex = Math.floor(
+                    Math.random() * player.queue.length
+                );
+                if (randomIndex > 0) {
+                    const [selectedTrack] = player.queue.splice(randomIndex, 1);
+                    player.queue.unshift(selectedTrack);
+                    queueUpdated = true;
+                }
             }
             if (queueUpdated) {
                 await require("../utils/playbackRecovery").persistPlayer(client, player);
@@ -935,6 +1193,16 @@ function setupPlayerHandler(client) {
             // Riffy leaves player.current on the finished track. Clear it so
             // the next !play starts playback instead of only enqueueing.
             markPlayerIdle(player);
+            await updateVoiceStatus(
+                client,
+                player,
+                null,
+                getEffectiveSessionSettings(
+                    guildData,
+                    coordinator.getSessionDJ(player.voiceChannel),
+                    player.voiceChannel
+                )
+            );
 
             // Resolve the specific channel assigned to this bot and its DJ
             const assignedChannel = resolveAssignedChannel(client, player, guildData);
@@ -984,13 +1252,17 @@ function setupPlayerHandler(client) {
             setPlayerIdleTimeout(client, player, guildData, "idle");
 
             // Keep the started-playing announcement in channel history.
-            player.playerMessageId = null;
-            if (assignedChannel && guildData.playerChannelId === assignedChannel.id) {
-                guildData.playerMessageId = null;
-            }
+            player.announcementMessageId = null;
+            player.announcementChannelId = null;
 
             if (assignedChannel) {
-                await sendQueueEmptyNotice(assignedChannel, player.guildId, player.voiceChannel, client);
+                await sendQueueEmptyNotice(
+                    assignedChannel,
+                    player.guildId,
+                    player.voiceChannel,
+                    client,
+                    guildData
+                );
             }
 
             if (!hasOtherActivePlayer(client, player.guildId)) {
@@ -1009,15 +1281,20 @@ function setupPlayerHandler(client) {
 
         console.log(`[euphire] playerDisconnect fired for bot ${client.botId} in guild ${player.guildId}`);
 
-        // Release bot reservation so it becomes available immediately
-        if (player.voiceChannel) {
-            await coordinator.releaseBot(player.voiceChannel, client.botId);
-        }
-
         // End this player's statistics session without touching another bot's session.
         try {
             if (player.currentSessionId) {
-                updateSessionProgress(player.currentSessionId, player.position || 0);
+                try {
+                    await updateSessionProgress(
+                        player.currentSessionId,
+                        player.position || 0
+                    );
+                } catch (err) {
+                    console.error(
+                        "[euphire] Failed to update final playback progress:",
+                        err.message
+                    );
+                }
                 await endSession(player.currentSessionId);
                 player.currentSessionId = null;
             }
@@ -1025,11 +1302,16 @@ function setupPlayerHandler(client) {
             console.error("[euphire] Failed to end stats session on disconnect:", err.message);
         }
 
+        // Release only after finalizing track stats so the session aggregate can be saved.
+        if (player.voiceChannel) {
+            await coordinator.releaseBot(player.voiceChannel, client.botId);
+        }
+
         stopVoiceChannelMonitoring(player.guildId, client.botId);
         
         // Keep started-playing announcements in channel history.
-        player.playerMessageId = null;
-        player.playerChannelId = null;
+        player.announcementMessageId = null;
+        player.announcementChannelId = null;
         if (player.idleTimeout) {
             clearTimeout(player.idleTimeout);
             player.idleTimeout = null;

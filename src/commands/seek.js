@@ -2,16 +2,17 @@ const { SlashCommandBuilder, MessageFlags, ContainerBuilder, TextDisplayBuilder 
 const { formatDuration } = require("../utils/components");
 const { requireMusicAction } = require("../utils/permissions");
 const { markPlayerPositionUpdated } = require("../utils/playback");
+const { parseTimeToMs } = require("../utils/playbackOptions");
 
 module.exports = {
-    aliases: ["rewind"],
+    aliases: ["rewind", "windto", "wind"],
     data: new SlashCommandBuilder()
         .setName("seek")
         .setDescription("Seek to a specific position in the track")
         .addStringOption((opt) =>
             opt
                 .setName("time")
-                .setDescription("Time to seek to (e.g. 1:30 or 90)")
+                .setDescription("Time to seek to (e.g. 30s, 1:30, or 1m 10s)")
                 .setRequired(true)
         ),
 
@@ -34,21 +35,11 @@ module.exports = {
         }
         let ms = 0;
 
-        // Parse time — supports "1:30", "90", "1:30:00"
-        if (timeStr.includes(":")) {
-            const parts = timeStr.split(":").map(Number);
-            if (parts.length === 2) {
-                ms = (parts[0] * 60 + parts[1]) * 1000;
-            } else if (parts.length === 3) {
-                ms = (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
-            }
-        } else {
-            ms = parseInt(timeStr, 10) * 1000;
-        }
+        ms = parseTimeToMs(timeStr);
 
-        if (isNaN(ms) || ms < 0) {
+        if (ms === null || !Number.isFinite(ms) || ms < 0) {
             return interaction.reply({
-                content: "❌ Invalid time format. Use `1:30` or `90`.",
+                content: "❌ Invalid time format. Use `30s`, `1:30`, or `1m 10s`.",
                 flags: MessageFlags.Ephemeral,
             });
         }
@@ -60,7 +51,7 @@ module.exports = {
             });
         }
 
-        player.seek(ms);
+        await player.seek(ms);
         markPlayerPositionUpdated(player, ms);
 
         const container = new ContainerBuilder();

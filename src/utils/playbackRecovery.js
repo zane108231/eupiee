@@ -237,6 +237,26 @@ function serializeTrack(track, includeEncoded = true) {
         spotifyArtworkUrl: info.spotifyArtworkUrl || null,
         displayTitle: info.displayTitle || null,
         displayAuthor: info.displayAuthor || null,
+        playbackOptions: info.playbackOptions
+            ? {
+                  startMs: Number(info.playbackOptions.startMs) || 0,
+                  endMs: Number(info.playbackOptions.endMs) || 0,
+                  removeAfterPlayed: Boolean(
+                      info.playbackOptions.removeAfterPlayed
+                  ),
+                  removeFromCollection:
+                      info.playbackOptions.removeFromCollection
+                          ? {
+                                collectionId:
+                                    info.playbackOptions.removeFromCollection.collectionId,
+                                userId:
+                                    info.playbackOptions.removeFromCollection.userId,
+                                trackKey:
+                                    info.playbackOptions.removeFromCollection.trackKey,
+                            }
+                          : null,
+              }
+            : null,
         requesterId: getRequesterId(track),
         requesterName: getRequesterName(track),
     };
@@ -450,6 +470,7 @@ function resolveSavedTrack(client, savedTrack) {
             spotifyArtworkUrl: savedTrack.spotifyArtworkUrl,
             displayTitle: savedTrack.displayTitle,
             displayAuthor: savedTrack.displayAuthor,
+            playbackOptions: savedTrack.playbackOptions || undefined,
         });
         return Promise.resolve(track);
     }

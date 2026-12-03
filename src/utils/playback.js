@@ -6,7 +6,15 @@ const { getHumanVoiceMembers } = require("./voiceMembers");
 
 const intentionalDisconnects = new Map();
 const INTENTIONAL_DISCONNECT_TTL_MS = 30_000;
-const PAUSED_PLAYER_TIMEOUT_MS = 20 * 60 * 1000;
+
+function formatDuration(milliseconds) {
+    if (milliseconds === Infinity) return "infinite";
+    if (milliseconds === 0) return "disabled";
+    if (milliseconds >= 60000) {
+        return `${Math.floor(milliseconds / 60000)}m`;
+    }
+    return `${Math.floor(milliseconds / 1000)}s`;
+}
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -232,6 +240,9 @@ async function ensurePlayer(client, {
     );
     let player = existingPlayer;
     if (player) {
+        if (!Number.isFinite(player.sessionCreatedAt)) {
+            player.sessionCreatedAt = Date.now();
+        }
         if (typeof player.autoplayEnabled !== "boolean") {
             player.autoplayEnabled = false;
         }
@@ -273,6 +284,7 @@ async function ensurePlayer(client, {
         textChannel: textChannelId,
         deaf: true,
     });
+    player.sessionCreatedAt = Date.now();
     if (restoringSession) player._restoringSession = true;
     player.autoplayEnabled = false;
     player.volume = volume;
@@ -385,12 +397,68 @@ function getLivePlayerPosition(player, now = Date.now()) {
     return position + Math.max(0, now - player._positionUpdatedAt);
 }
 
+function setTrackPlaybackEndTimer(player, track) {
+    if (player?._commandPlaybackEndTimer) {
+        clearInterval(player._commandPlaybackEndTimer);
+        player._commandPlaybackEndTimer = null;
+    }
+
+    const endMs = Number(track?.info?.playbackOptions?.endMs) || 0;
+    const trackLength = Number(track?.info?.length) || 0;
+    if (!player || !track || endMs <= 0 || (trackLength && endMs >= trackLength)) {
+        return;
+    }
+
+    const timer = setInterval(() => {
+        const isCurrentTrack =
+            player.current === track ||
+            (Boolean(track.info?.uri) &&
+                player.current?.info?.uri === track.info.uri);
+        if (!isCurrentTrack || player._stoppingPlayer) {
+            clearInterval(timer);
+            if (player._commandPlaybackEndTimer === timer) {
+                player._commandPlaybackEndTimer = null;
+            }
+            return;
+        }
+
+        const currentEndMs =
+            Number(track.info?.playbackOptions?.endMs) || 0;
+        if (!currentEndMs) {
+            clearInterval(timer);
+            if (player._commandPlaybackEndTimer === timer) {
+                player._commandPlaybackEndTimer = null;
+            }
+            return;
+        }
+        if (
+            player.paused ||
+            getLivePlayerPosition(player) < currentEndMs
+        ) {
+            return;
+        }
+
+        track.info.playbackOptions.rangeEnded = true;
+        clearInterval(timer);
+        if (player._commandPlaybackEndTimer === timer) {
+            player._commandPlaybackEndTimer = null;
+        }
+        player.stop();
+    }, 250);
+    player._commandPlaybackEndTimer = timer;
+    timer.unref?.();
+}
+
 function setPlayerPauseTimeout(client, player) {
     if (!client || !player) return;
     clearPlayerPauseTimeout(player);
     if (!player.paused) return;
 
-    player._pauseTimeoutExpiresAt = Date.now() + PAUSED_PLAYER_TIMEOUT_MS;
+    const guildData = require("./mongoGuildData").getGuildData(player.guildId);
+    const timeoutMs =
+        require("./serverSettings").getServerSettings(guildData).timeouts.pause;
+    if (timeoutMs === Infinity || timeoutMs === 0) return;
+    player._pauseTimeoutExpiresAt = Date.now() + timeoutMs;
     const timeout = setTimeout(async () => {
         if (player._pauseTimeout !== timeout) return;
         clearPlayerPauseTimeout(player);
@@ -411,7 +479,7 @@ function setPlayerPauseTimeout(client, player) {
                 client,
                 player,
                 player.guildId,
-                "20-minute pause timeout",
+                "pause timeout",
                 stopSession
             );
             await coordinator.releaseBot(player.voiceChannel, client.botId);
@@ -434,23 +502,27 @@ function setPlayerPauseTimeout(client, player) {
             if (textChannel) {
                 await textChannel.send({
                     content:
-                        "I left the voice channel after playback was paused for 20 minutes.",
+                        `I left the voice channel after playback was paused for ${formatDuration(timeoutMs)}.`,
                     allowedMentions: { parse: [] },
                 });
             }
         } catch (error) {
             console.error(
-                `[euphire] Failed to leave after the 20-minute pause timeout in guild ${player.guildId}:`,
+                `[euphire] Failed to leave after the pause timeout in guild ${player.guildId}:`,
                 error
             );
         }
-    }, PAUSED_PLAYER_TIMEOUT_MS);
+    }, timeoutMs);
     timeout.unref?.();
     player._pauseTimeout = timeout;
 }
 
 function setPlayerIdleTimeout(client, player, guildData, reason = "idle") {
     if (!player || !client) return;
+    if (guildData?.twentyFourSeven) {
+        clearPlayerIdleTimeout(player, guildData);
+        return;
+    }
     if (player._idleTimeoutReason === "empty") {
         if (player.idleTimeout) return;
         player._idleTimeoutReason = null;
@@ -458,10 +530,14 @@ function setPlayerIdleTimeout(client, player, guildData, reason = "idle") {
 
     clearPlayerIdleTimeout(player, guildData);
 
-    console.log(`[euphire] Setting 3-minute idle timeout (${reason}) for bot ${client.botId} in VC ${player.voiceChannel}`);
+    const timeoutKey = reason === "empty" ? "listeners" : "playing";
+    const timeoutMs =
+        require("./serverSettings").getServerSettings(guildData).timeouts[timeoutKey];
+    if (timeoutMs === Infinity || timeoutMs === 0) return;
+    console.log(`[euphire] Setting ${formatDuration(timeoutMs)} timeout (${reason}) for bot ${client.botId} in VC ${player.voiceChannel}`);
 
     player._idleTimeoutReason = reason;
-    player._idleTimeoutExpiresAt = Date.now() + 3 * 60 * 1000;
+    player._idleTimeoutExpiresAt = Date.now() + timeoutMs;
     player.idleTimeout = setTimeout(async () => {
         const clearScheduledTimeout = () => {
             player.idleTimeout = null;
@@ -593,7 +669,7 @@ function setPlayerIdleTimeout(client, player, guildData, reason = "idle") {
                 error.message
             );
         }
-    }, 3 * 60 * 1000); // 3 minutes
+    }, timeoutMs); // 3 minutes
 }
 
 module.exports = {
@@ -604,6 +680,7 @@ module.exports = {
     markIntentionalDisconnect,
     consumeIntentionalDisconnect,
     ensurePlayer,
+    getVoiceChannelBotMember,
     setAnnounceChannel,
     setVolumeSafe,
     setPlayerIdleTimeout,
@@ -612,6 +689,7 @@ module.exports = {
     clearPlayerPauseTimeout,
     markPlayerPositionUpdated,
     getLivePlayerPosition,
+    setTrackPlaybackEndTimer,
     waitForNode,
     getOccupiedVoiceChannel,
     replyNoBotsAvailable,

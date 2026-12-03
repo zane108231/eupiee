@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, MessageFlags, AttachmentBuilder, EmbedBuilder } = require("discord.js");
 const { getGuildData } = require("../utils/mongoGuildData");
-const { formatDuration, getSpotifyEmoji } = require("../utils/components");
+const { formatDuration, getTrackSourceEmoji } = require("../utils/components");
 const { isActivelyPlaying } = require("../utils/playback");
 const { createNoBotInVoiceEmbed } = require("../utils/permissions");
 const coordinator = require("../utils/mongoCoordinator");
@@ -49,7 +49,7 @@ module.exports = {
         const trackUri = track?.info?.uri || null;
         
         // Get Spotify emoji for this bot
-        const spotifyEmoji = getSpotifyEmoji(client, player);
+        const sourceEmoji = getTrackSourceEmoji(client, player, track);
         
         // Format time
         const currentTime = formatDuration(currentPosition);
@@ -69,14 +69,14 @@ module.exports = {
         // Get album art
         const artwork = track?.info?.artworkUrl || track?.info?.thumbnail || null;
         
-        // Create embed matching the image design with Spotify emoji and clickable track link
+        // Create embed with the track source emoji and clickable track link
         const description = trackUri 
             ? `**Playing**\n[${trackTitle} by ${trackArtist}](${trackUri})`
             : `**Playing**\n${trackTitle} by ${trackArtist}`;
         
         const embed = new EmbedBuilder()
             .setColor(config.accentColor || 0x2b2d31)
-            .setTitle(`${spotifyEmoji} Now Playing ♪`)
+            .setTitle(`${sourceEmoji} Now Playing ♪`)
             .setDescription(description)
             .addFields(
                 { name: "Time", value: `${currentTime} / ${totalTime}`, inline: true },

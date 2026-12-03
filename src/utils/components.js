@@ -41,12 +41,20 @@ function safeArtworkUrl(track) {
 }
 
 const SPOTIFY_EMOJI_NAME = "spotifyy";
+const YOUTUBE_EMOJI_NAME = "yt";
 const SPOTIFY_EMOJIS = {
     euphie_main: "1577304720496791685",
     euphie_1: "1577326588801061076",
     euphie_2: "1577326655926444103",
     euphie_3: "1577326703686983812",
     euphie_4: "1577326783064449095",
+};
+const YOUTUBE_EMOJIS = {
+    euphie_main: "1577636637867905084",
+    euphie_1: "1577636907859443872",
+    euphie_2: "1577636972585951322",
+    euphie_3: "1577637025761202237",
+    euphie_4: "1577637090370256979",
 };
 
 const BOT_USER_IDS = {
@@ -55,55 +63,62 @@ const BOT_USER_IDS = {
     "1561215584358895758": "1577326655926444103", // Euphie (2)
 };
 
-function formatSpotifyEmoji(id) {
-    return `<:${SPOTIFY_EMOJI_NAME}:${id}>`;
+function formatEmoji(name, id) {
+    return `<:${name}:${id}>`;
 }
 
-function getSpotifyEmoji(client = null, player = null) {
-    // 1. Try application emoji cache
+function getTrackSourceEmoji(client = null, player = null, track = null) {
+    const info = track?.info || {};
+    const sourceName = String(info.sourceName || "").toLowerCase();
+    const trackUri = String(info.uri || "");
+    const youtubeSource =
+        sourceName === "youtube" ||
+        sourceName === "youtube music" ||
+        /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?youtube\.com\/|^(?:https?:\/\/)?youtu\.be\//i.test(
+            trackUri
+        );
+    const emojiName = youtubeSource ? YOUTUBE_EMOJI_NAME : SPOTIFY_EMOJI_NAME;
+    const emojiIds = youtubeSource ? YOUTUBE_EMOJIS : SPOTIFY_EMOJIS;
+
+    // Prefer the per-bot ID so every Euphie uses its own emoji.
+    if (client?.botId && emojiIds[client.botId]) {
+        return formatEmoji(emojiName, emojiIds[client.botId]);
+    }
+
     if (client?.application?.emojis?.cache) {
         const appEmoji = client.application.emojis.cache.find(
-            (emoji) => emoji.name === SPOTIFY_EMOJI_NAME
+            (emoji) => emoji.name === emojiName
         );
-        if (appEmoji) return formatSpotifyEmoji(appEmoji.id);
+        if (appEmoji) return formatEmoji(emojiName, appEmoji.id);
     }
 
-    // 2. Try guild emojis
     if (client?.emojis?.cache) {
         const guildEmoji = client.emojis.cache.find(
-            (emoji) => emoji.name === SPOTIFY_EMOJI_NAME
+            (emoji) => emoji.name === emojiName
         );
-        if (guildEmoji) return formatSpotifyEmoji(guildEmoji.id);
+        if (guildEmoji) return formatEmoji(emojiName, guildEmoji.id);
     }
 
-    // 3. Fallback by client.botId
-    if (client?.botId && SPOTIFY_EMOJIS[client.botId]) {
-        return formatSpotifyEmoji(SPOTIFY_EMOJIS[client.botId]);
+    if (!youtubeSource && client?.user?.id && BOT_USER_IDS[client.user.id]) {
+        return formatEmoji(emojiName, BOT_USER_IDS[client.user.id]);
     }
 
-    // 4. Fallback by client.user.id
-    if (client?.user?.id && BOT_USER_IDS[client.user.id]) {
-        return formatSpotifyEmoji(BOT_USER_IDS[client.user.id]);
-    }
-
-    // 5. Try player session owner from coordinator
     if (player?.voiceChannel) {
         try {
             const coordinator = require("./mongoCoordinator");
             const sessionOwner = coordinator.getSessionOwner(player.voiceChannel);
-            if (sessionOwner && SPOTIFY_EMOJIS[sessionOwner]) {
-                return formatSpotifyEmoji(SPOTIFY_EMOJIS[sessionOwner]);
+            if (sessionOwner && emojiIds[sessionOwner]) {
+                return formatEmoji(emojiName, emojiIds[sessionOwner]);
             }
         } catch (_) {}
     }
 
-    // Default to Euphie Main
-    return formatSpotifyEmoji(SPOTIFY_EMOJIS.euphie_main);
+    return formatEmoji(emojiName, emojiIds.euphie_main);
 }
 
 /**
  * Create the "Now Playing" container using Components V2
- * Format for .fmbot scrobbling: "<:spotifyy:emoji> Started playing [Song Title by Artist](Spotify URL)"
+ * Format for .fmbot scrobbling: "<:platform:emoji> Started playing [Song Title by Artist](Spotify URL)"
  * No image, just the embed message
  */
 function createNowPlayingContainer(track, player, guildData, musicardBuffer, client = null) {
@@ -111,7 +126,7 @@ function createNowPlayingContainer(track, player, guildData, musicardBuffer, cli
     const { title, artist } = getSpotifyTrackDisplayParts(track);
 
     const activeClient = client || player?.node?.riffy?.client || player?.client || null;
-    const spotifyEmoji = getSpotifyEmoji(activeClient, player);
+    const sourceEmoji = getTrackSourceEmoji(activeClient, player, track);
     const spotifyUrl = getSpotifyTrackUrl(track);
     const escapedTitle = title.replace(/[\[\]]/g, "\\$&").slice(0, 512);
     const escapedArtist = artist
@@ -121,9 +136,9 @@ function createNowPlayingContainer(track, player, guildData, musicardBuffer, cli
         ? `**${escapedTitle}** **by** **${escapedArtist}**`
         : `**${escapedTitle}**`;
 
-    let messageContent = `${spotifyEmoji} Started playing ${displayText}`;
+    let messageContent = `${sourceEmoji} Started playing ${displayText}`;
     if (spotifyUrl) {
-        messageContent = `${spotifyEmoji} Started playing [${displayText}](${spotifyUrl})`;
+        messageContent = `${sourceEmoji} Started playing [${displayText}](${spotifyUrl})`;
     }
 
     container.addTextDisplayComponents(
@@ -156,11 +171,14 @@ function createErrorEmbed(description) {
         .setDescription(description);
 }
 
-function createOwnedSessionElsewherePayload() {
+function createOwnedSessionElsewherePayload(voiceChannelId = null) {
+    const sessionLocation = voiceChannelId
+        ? `<#${voiceChannelId}>`
+        : "another voice channel";
     const embed = new EmbedBuilder()
         .setColor(0xed4245)
         .setDescription(
-            "You already own a session in Euphie, use the join command if you want it here instead!"
+            `You already own a session in ${sessionLocation}, use the join command if you want it here instead!`
         );
     const button = new ButtonBuilder()
         .setCustomId("session_join_info")
@@ -292,7 +310,7 @@ function capitalize(str) {
 }
 
 module.exports = {
-    getSpotifyEmoji,
+    getTrackSourceEmoji,
     createNowPlayingContainer,
     createCouldNotPlayEmbed,
     createErrorEmbed,
