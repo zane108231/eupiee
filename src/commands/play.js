@@ -14,7 +14,7 @@ const {
 } = require("../utils/permissions");
 const {
     createCouldNotPlayEmbed,
-    getTrackSourceEmoji,
+    getTrackSourceEmojiIconUrl,
 } = require("../utils/components");
 const {
     getSpotifyTrackDisplayName,
@@ -138,12 +138,12 @@ function getPlaylistQueueDetails(player, startIndex, wasIdle) {
 }
 
 // "Added Track" embed (matches the reference screenshot)
-function buildAddedTrackEmbed(client, user, { trackValue, eta, length, upcomingPos, queuePos, thumbnail, extraField, sourceEmoji }) {
+function buildAddedTrackEmbed(client, user, { trackValue, eta, length, upcomingPos, queuePos, thumbnail, extraField, sourceEmojiIconUrl }) {
     const embed = new EmbedBuilder()
         .setColor(0x2b2d31)
         .setAuthor({
-            name: `${sourceEmoji} Added Track`,
-            iconURL: client.user.displayAvatarURL(),
+            name: "Added Track",
+            iconURL: sourceEmojiIconUrl || client.user.displayAvatarURL(),
         })
         .addFields(
             { name: "Track", value: trackValue, inline: false },
@@ -1109,7 +1109,11 @@ module.exports = {
                     const displayName = getSpotifyTrackDisplayName(track);
 
                     const embed = buildAddedTrackEmbed(client, interaction.user, {
-                        sourceEmoji: getTrackSourceEmoji(client, player, track),
+                        sourceEmojiIconUrl: getTrackSourceEmojiIconUrl(
+                            client,
+                            player,
+                            track
+                        ),
                         trackValue: track.info.spotifyUrl
                             ? `[${displayName}](${track.info.spotifyUrl})`
                             : displayName,

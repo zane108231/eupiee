@@ -29,7 +29,7 @@ const {
     getSpotifyTrackDisplayName,
     getSpotifyTrackDisplayParts,
     getSpotifyTrackFailureName,
-    getSpotifyTrackUrl,
+    getTrackAnnouncementUrl,
     findSpotifyTrackMetadata,
     applySpotifyTrackMetadata,
 } = require("../utils/search");
@@ -292,9 +292,9 @@ function buildStartedPlayingEmbed(client, player, track, settings) {
     const displayName = escapedArtist
         ? `**${escapedTitle}** **by** **${escapedArtist}**`
         : `**${escapedTitle}**`;
-    const spotifyUrl = getSpotifyTrackUrl(track);
-    const trackText = spotifyUrl
-        ? `[${displayName}](${spotifyUrl})`
+    const trackUrl = getTrackAnnouncementUrl(track);
+    const trackText = trackUrl
+        ? `[${displayName}](${trackUrl})`
         : displayName;
 
     const embed = new EmbedBuilder()
@@ -418,7 +418,6 @@ async function announceNowPlaying(client, player, track, guildData) {
         player.voiceChannel
     );
     await updateStageAnnouncement(client, player, announcementTrack, settings);
-    await updateVoiceStatus(client, player, announcementTrack, settings);
     const channel = resolveNowPlayingChannel(client, player, guildData);
 
     if (!settings.textAnnounce || !channel) {
@@ -739,6 +738,18 @@ function setupPlayerHandler(client) {
             setTrackPlaybackEndTimer(player, track);
 
             const guildData = getGuildData(player.guildId);
+            const voiceStatusSettings = getEffectiveSessionSettings(
+                guildData,
+                coordinator.getSessionDJ(player.voiceChannel),
+                player.voiceChannel
+            );
+            await updateVoiceStatus(
+                client,
+                player,
+                track,
+                voiceStatusSettings
+            );
+
             await require("../utils/playbackRecovery")
                 .saveRecentlyPlayedTrack(track)
                 .catch((err) => {

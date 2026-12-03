@@ -76,8 +76,8 @@ module.exports = {
         
         const embed = new EmbedBuilder()
             .setColor(config.accentColor || 0x2b2d31)
-            .setTitle(`${sourceEmoji} Now Playing ♪`)
-            .setDescription(description)
+            .setTitle("Now Playing ♪")
+            .setDescription(`${sourceEmoji} ${description}`)
             .addFields(
                 { name: "Time", value: `${currentTime} / ${totalTime}`, inline: true },
                 { name: "Position in Queue", value: positionInQueue.toString(), inline: true },

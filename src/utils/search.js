@@ -659,6 +659,36 @@ function getSpotifyTrackUrl(track) {
     return null;
 }
 
+function getTrackAnnouncementUrl(track) {
+    const info = track?.info || {};
+    const sourceName = String(info.sourceName || "").toLowerCase();
+    const uri = String(info.uri || "");
+    const isYoutubeSource =
+        sourceName === "youtube" || sourceName === "youtube music";
+    const isYoutubeUri =
+        /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?youtube\.com\/|^(?:https?:\/\/)?youtu\.be\//i.test(uri);
+
+    if (isYoutubeSource || isYoutubeUri) {
+        try {
+            const url = new URL(uri);
+            const hostname = url.hostname.toLowerCase();
+            if (
+                ["http:", "https:"].includes(url.protocol) &&
+                (hostname === "youtu.be" ||
+                    hostname === "www.youtu.be" ||
+                    hostname.endsWith(".youtube.com") ||
+                    hostname === "youtube.com")
+            ) {
+                return url.toString();
+            }
+        } catch {
+            // Fall back to the Spotify link if the YouTube URI is not a valid URL.
+        }
+    }
+
+    return getSpotifyTrackUrl(track);
+}
+
 function getSpotifyArtwork(track) {
     const info = track?.info || {};
     const candidates = [
@@ -881,6 +911,7 @@ module.exports = {
     getSpotifyTrackFailureName,
     getTrackDisplayParts,
     getSpotifyTrackUrl,
+    getTrackAnnouncementUrl,
     findSpotifyTrackUrl,
     findSpotifyTrackMetadata,
     applySpotifyTrackMetadata,

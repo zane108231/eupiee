@@ -31,7 +31,7 @@ const {
 } = require("../utils/spotifyPlaylistSearch");
 const {
     createCouldNotPlayEmbed,
-    getTrackSourceEmoji,
+    getTrackSourceEmojiIconUrl,
 } = require("../utils/components");
 const {
     getSpotifyTrackDisplayName,
@@ -557,8 +557,10 @@ module.exports = {
                 const embed = new EmbedBuilder()
                     .setColor(0x2b2d31)
                     .setAuthor({
-                        name: `${getTrackSourceEmoji(client, player, track)} Added Track`,
-                        iconURL: client.user.displayAvatarURL(),
+                        name: "Added Track",
+                        iconURL:
+                            getTrackSourceEmojiIconUrl(client, player, track) ||
+                            client.user.displayAvatarURL(),
                     })
                     .addFields(
                         { name: "Track", value: trackValue, inline: false },

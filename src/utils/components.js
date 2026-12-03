@@ -16,7 +16,7 @@ const { ButtonStyle } = require("discord.js");
 const {
     getSpotifyTrackDisplayParts,
     getSpotifyTrackFailureName,
-    getSpotifyTrackUrl,
+    getTrackAnnouncementUrl,
 } = require("./search");
 
 /**
@@ -116,6 +116,14 @@ function getTrackSourceEmoji(client = null, player = null, track = null) {
     return formatEmoji(emojiName, emojiIds.euphie_main);
 }
 
+function getTrackSourceEmojiIconUrl(client = null, player = null, track = null) {
+    const emoji = getTrackSourceEmoji(client, player, track);
+    const match = emoji.match(/^<(a?):[a-zA-Z0-9_]+:(\d+)>$/);
+    if (!match) return null;
+
+    return `https://cdn.discordapp.com/emojis/${match[2]}.${match[1] ? "gif" : "png"}?size=64`;
+}
+
 /**
  * Create the "Now Playing" container using Components V2
  * Format for .fmbot scrobbling: "<:platform:emoji> Started playing [Song Title by Artist](Spotify URL)"
@@ -127,7 +135,7 @@ function createNowPlayingContainer(track, player, guildData, musicardBuffer, cli
 
     const activeClient = client || player?.node?.riffy?.client || player?.client || null;
     const sourceEmoji = getTrackSourceEmoji(activeClient, player, track);
-    const spotifyUrl = getSpotifyTrackUrl(track);
+    const trackUrl = getTrackAnnouncementUrl(track);
     const escapedTitle = title.replace(/[\[\]]/g, "\\$&").slice(0, 512);
     const escapedArtist = artist
         ? artist.replace(/[\[\]]/g, "\\$&").slice(0, 256)
@@ -137,8 +145,8 @@ function createNowPlayingContainer(track, player, guildData, musicardBuffer, cli
         : `**${escapedTitle}**`;
 
     let messageContent = `${sourceEmoji} Started playing ${displayText}`;
-    if (spotifyUrl) {
-        messageContent = `${sourceEmoji} Started playing [${displayText}](${spotifyUrl})`;
+    if (trackUrl) {
+        messageContent = `${sourceEmoji} Started playing [${displayText}](${trackUrl})`;
     }
 
     container.addTextDisplayComponents(
@@ -311,6 +319,7 @@ function capitalize(str) {
 
 module.exports = {
     getTrackSourceEmoji,
+    getTrackSourceEmojiIconUrl,
     createNowPlayingContainer,
     createCouldNotPlayEmbed,
     createErrorEmbed,
