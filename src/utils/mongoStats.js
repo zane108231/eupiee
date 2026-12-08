@@ -121,11 +121,16 @@ async function startSession(guildId, userId, track, client, voiceChannelId = nul
         trackId,
         trackTitle,
         trackArtist,
-        trackArtistSource: track.info.spotifyArtist
-            ? "spotify"
-            : track.info.displayAuthor
-              ? "parsed"
-              : "source",
+        trackArtistSource:
+            ["applemusic", "apple-music"].includes(
+                String(track.info.sourceName || "").toLowerCase()
+            )
+                ? "apple music"
+                : track.info.spotifyArtist
+                  ? "spotify"
+                  : track.info.displayAuthor
+                    ? "parsed"
+                    : "source",
         trackSourceName: track.info.sourceName || null,
         trackUri: track.info.uri || null,
         startedAt: now,

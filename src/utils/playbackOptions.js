@@ -297,7 +297,10 @@ function enqueuePlaybackTracks(player, tracks, options = {}) {
     } else {
         for (const track of tracks) player.queue.add(track);
     }
-    if (options.now && (player.playing || player.paused)) {
+    if (
+        options.now &&
+        (player.playing || player.paused || player._euphireActiveTrack)
+    ) {
         player.stop();
     }
 }

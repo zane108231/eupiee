@@ -352,16 +352,18 @@ async function searchYoutubeTrack(riffy, track, requester, node, onSearch) {
         [author, title, "lyrics"],
         [title, author],
         [author, title],
+        [title],
     ].map((parts) => parts.filter(Boolean).join(" "));
-    const lyricQueryCount = 2;
     const titleWords = normalizeSearchText(title).split(" ").filter(Boolean);
     const artistWords = normalizeSearchText(author || "").split(" ").filter(Boolean);
     let bestLyricsMatch = null;
     let bestLyricsScore = Number.NEGATIVE_INFINITY;
     let bestFallbackMatch = null;
     let bestFallbackScore = Number.NEGATIVE_INFINITY;
+    let bestTopicMatch = null;
+    let bestTopicScore = Number.NEGATIVE_INFINITY;
 
-    for (const [queryIndex, query] of [...new Set(queries)].entries()) {
+    for (const query of new Set(queries)) {
         onSearch?.(`ytsearch:${query}`);
         const response = await makeSearchRequest(
             requestNode,
@@ -371,7 +373,8 @@ async function searchYoutubeTrack(riffy, track, requester, node, onSearch) {
 
         for (const candidate of result.tracks) {
             const candidateTitle = normalizeSearchText(candidate.info.title || "");
-            const candidateAuthor = normalizeSearchText(candidate.info.author || "");
+            const rawCandidateAuthor = String(candidate.info.author || "");
+            const candidateAuthor = normalizeSearchText(rawCandidateAuthor);
             const candidateTitleWords = new Set(candidateTitle.split(" "));
             const candidateWords = new Set(
                 `${candidateTitle} ${candidateAuthor}`.split(" ")
@@ -398,6 +401,18 @@ async function searchYoutubeTrack(riffy, track, requester, node, onSearch) {
                 titleMatch * 10 +
                 artistMatch * 4 +
                 (isOfficialAudio ? 4 : 0);
+            const uploaderArtist = normalizeSearchText(
+                rawCandidateAuthor.replace(/\s*-\s*Topic$/i, "")
+            );
+            if (
+                artistWords.length &&
+                candidateTitle === normalizeSearchText(title) &&
+                uploaderArtist === normalizeSearchText(author) &&
+                score > bestTopicScore
+            ) {
+                bestTopicMatch = candidate;
+                bestTopicScore = score;
+            }
             if (hasLyricsLabel && score > bestLyricsScore) {
                 bestLyricsMatch = candidate;
                 bestLyricsScore = score;
@@ -407,16 +422,15 @@ async function searchYoutubeTrack(riffy, track, requester, node, onSearch) {
             }
         }
 
-        if (queryIndex === lyricQueryCount - 1 && bestLyricsMatch) {
-            return bestLyricsMatch;
-        }
+        if (bestTopicMatch) return bestTopicMatch;
     }
 
     return bestLyricsMatch || bestFallbackMatch;
 }
 
 async function resolveSpotifyTrackAudio(riffy, track, requester, { onYoutubeSearch } = {}) {
-    if (String(track?.info?.sourceName || "").toLowerCase() !== "spotify") {
+    const sourceName = String(track?.info?.sourceName || "").toLowerCase();
+    if (!["spotify", "applemusic", "apple-music"].includes(sourceName)) {
         return track;
     }
 
@@ -430,7 +444,7 @@ async function resolveSpotifyTrackAudio(riffy, track, requester, { onYoutubeSear
         );
         if (!youtubeTrack) {
             console.warn(
-                `[euphire] No matching YouTube video found for Spotify track "${track.info.title}" by "${track.info.author}"`
+                `[euphire] No matching YouTube video found for catalog track "${track.info.title}" by "${track.info.author}"`
             );
             return null;
         }
@@ -439,7 +453,7 @@ async function resolveSpotifyTrackAudio(riffy, track, requester, { onYoutubeSear
         return track;
     } catch (error) {
         console.error(
-            `[euphire] YouTube search failed for Spotify track "${track?.info?.title || "Unknown"}":`,
+            `[euphire] YouTube search failed for catalog track "${track?.info?.title || "Unknown"}":`,
             error.message
         );
         return null;
@@ -641,12 +655,16 @@ function getSpotifyTrackUrl(track) {
             const url = new URL(rawUri);
             if (
                 ["open.spotify.com", "www.open.spotify.com"].includes(url.hostname) &&
-                /^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?track\/[a-z0-9]+$/i.test(
-                    url.pathname
-                )
+                /^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?track\/[a-z0-9]+$/i.test(url.pathname)
             ) {
                 const trackId = url.pathname.split("/").filter(Boolean).pop();
                 return `https://open.spotify.com/track/${trackId}`;
+            }
+            if (
+                ["music.apple.com", "www.music.apple.com"].includes(url.hostname) &&
+                /^\/[a-z]{2}\/(?:song|album)\/[^/]+\/\d+$/i.test(url.pathname)
+            ) {
+                return url.toString();
             }
         } catch {
             return null;
@@ -717,9 +735,13 @@ async function findSpotifyTrackMetadata(riffy, track, requester) {
     const existingUrl = getSpotifyTrackUrl(track);
     const sourceName = String(track?.info?.sourceName || "").toLowerCase();
     const existingTitle = track?.info?.spotifyTitle ||
-        (sourceName === "spotify" ? track?.info?.title : null);
+        (["spotify", "applemusic", "apple-music"].includes(sourceName)
+            ? track?.info?.title
+            : null);
     const existingArtist = track?.info?.spotifyArtist ||
-        (sourceName === "spotify" ? track?.info?.author : null);
+        (["spotify", "applemusic", "apple-music"].includes(sourceName)
+            ? track?.info?.author
+            : null);
     if (existingUrl && (existingTitle || sourceName === "spotify")) {
         return {
             url: existingUrl,

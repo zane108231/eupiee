@@ -5,7 +5,13 @@ const {
 } = require("discord.js");
 const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
 const { getEffectiveSessionSettings } = require("../utils/sessionSettings");
-const { startIfIdle, ensurePlayer, setAnnounceChannel, buildNoBotsAvailablePayload } = require("../utils/playback");
+const {
+    isActivelyPlaying,
+    startIfIdle,
+    ensurePlayer,
+    setAnnounceChannel,
+    buildNoBotsAvailablePayload,
+} = require("../utils/playback");
 const coordinator = require("../utils/mongoCoordinator");
 const {
     replyNotInVoiceChannel,
@@ -29,6 +35,10 @@ const {
     getSpotifyPlaylistMetadata,
     getSpotifyPlaylistPageTracks,
 } = require("../utils/spotifyPlaylistSearch");
+const {
+    getAppleMusicPlaylistId,
+    getAppleMusicPlaylist,
+} = require("../utils/appleMusicPlaylist");
 const { createSearch } = require("../utils/spotifyCatalogSelection");
 const { sendPlaybackFailureLog } = require("../services/statusMonitor");
 const { getQueueLoopRepeatCount } = require("../utils/queueLoop");
@@ -542,8 +552,11 @@ module.exports = {
         const trimmedQuery = query.trim();
         const isSpotifyUrl =
             /^https?:\/\/(?:www\.)?open\.spotify\.com\//i.test(trimmedQuery);
+        const isAppleMusicPlaylist = Boolean(
+            getAppleMusicPlaylistId(trimmedQuery)
+        );
         const isUrl = /^https?:\/\//i.test(trimmedQuery);
-        const searchSource = isUrl && !isSpotifyUrl
+        const searchSource = isUrl && !isSpotifyUrl && !isAppleMusicPlaylist
             ? "ytsearch"
             : getSearchSource(
                   playbackOptions["search-type"],
@@ -552,11 +565,17 @@ module.exports = {
         const attemptedSearches = buildIdentifiers(trimmedQuery, searchSource);
 
         try {
-            const result = await client.riffy.resolve({
-                query: trimmedQuery,
-                source: searchSource,
-                requester: interaction.user,
-            });
+            const result = isAppleMusicPlaylist
+                ? await getAppleMusicPlaylist(
+                      client.riffy,
+                      interaction.user,
+                      trimmedQuery
+                  )
+                : await client.riffy.resolve({
+                      query: trimmedQuery,
+                      source: searchSource,
+                      requester: interaction.user,
+                  });
 
             const { loadType, tracks, playlistInfo, exception } = result;
 
@@ -668,7 +687,7 @@ module.exports = {
                     0
                 );
 
-                const wasIdle = !player.playing && !player.paused;
+                const wasIdle = !isActivelyPlaying(player);
                 const startIndex = player.queue.length;
                 const orderedTracks = permittedTracks;
                 if (!orderedTracks.length) {
@@ -702,7 +721,7 @@ module.exports = {
                 if (initialPlaylistBatch.playableTracks.length === 0) {
                     return interaction.editReply({
                         content: tracks.length > 0
-                            ? `❌ None of the ${tracks.length} Spotify tracks had a matching YouTube result.`
+                            ? `❌ None of the ${tracks.length} playlist tracks had a matching YouTube result.`
                             : "❌ This playlist has no tracks to play.",
                     });
                 }
@@ -1083,7 +1102,7 @@ module.exports = {
                         content: "❌ This track would exceed your queued playback-time limit.",
                     });
                 }
-                const shouldStart = !player.playing && !player.paused;
+                const shouldStart = !isActivelyPlaying(player);
                 enqueuePlaybackTracks(player, [track], playbackOptions);
                 if (playbackOptions.leaveAfterQueueEnd) {
                     player.leaveAfterQueueEnd = true;

@@ -30,6 +30,10 @@ const {
     getSpotifyPlaylistPageTracks,
 } = require("../utils/spotifyPlaylistSearch");
 const {
+    getAppleMusicPlaylistId,
+    getAppleMusicPlaylist,
+} = require("../utils/appleMusicPlaylist");
+const {
     createCouldNotPlayEmbed,
     getTrackSourceEmojiIconUrl,
 } = require("../utils/components");
@@ -214,14 +218,21 @@ module.exports = {
                 await saveGuildData(guildId, guildData);
             }
 
-            const result = await targetRiffy.resolve({
-                query: query.trim(),
-                source: getSearchSource(
-                    parsed.options["search-type"],
-                    "spsearch"
-                ),
-                requester: interaction.user,
-            });
+            const appleMusicPlaylistUrl = query.trim();
+            const result = getAppleMusicPlaylistId(appleMusicPlaylistUrl)
+                ? await getAppleMusicPlaylist(
+                      targetRiffy,
+                      interaction.user,
+                      appleMusicPlaylistUrl
+                  )
+                : await targetRiffy.resolve({
+                      query: appleMusicPlaylistUrl,
+                      source: getSearchSource(
+                          parsed.options["search-type"],
+                          "spsearch"
+                      ),
+                      requester: interaction.user,
+                  });
 
             const { loadType, tracks, playlistInfo } = result;
             if (
@@ -313,8 +324,9 @@ module.exports = {
                 for (const track of preparedPlaylist.tracks) {
                     let playableTrack = track;
                     if (
-                        String(track?.info?.sourceName || "").toLowerCase() ===
-                        "spotify"
+                        ["spotify", "applemusic", "apple-music"].includes(
+                            String(track?.info?.sourceName || "").toLowerCase()
+                        )
                     ) {
                         try {
                             const youtubeTrack = await searchYoutubeTrack(
@@ -381,7 +393,7 @@ module.exports = {
                 const playlistName =
                     spotifyPlaylistMetadata?.name ||
                     playlistInfo?.name ||
-                    "Spotify Playlist";
+                    "Music Playlist";
                 const playlistUrlForCard =
                     spotifyPlaylistMetadata?.url ||
                     playlistInfo?.url ||

@@ -320,24 +320,12 @@ function isDj(member, player, guildData) {
     return false;
 }
 
-function isSessionStarterOrAdmin(member, guild, player, guildData) {
-    if (!member) return false;
-    if (isServerAdmin(member)) return true;
-    if (isDj(member, player, guildData)) return true;
-
-    const userId = String(member.id);
-    const voiceChannelId = member.voice?.channel?.id || player?.voiceChannel;
-    if (voiceChannelId) {
-        const sessionDj = coordinator.getSessionDJ(voiceChannelId);
-        if (sessionDj && sessionDj === userId) return true;
-        const vc = member.voice?.channel || guild?.channels?.cache?.get(voiceChannelId);
-        if (vc?.members) {
-            const humans = vc.members.filter((m) => !m.user?.bot);
-            if (humans.size <= 1) return true;
-        }
+function isSessionOwnerOrDj(member, player, guildData) {
+    const voiceChannelId = member?.voice?.channel?.id;
+    if (!member || !voiceChannelId || player?.voiceChannel !== voiceChannelId) {
+        return false;
     }
-
-    return false;
+    return isDj(member, player, guildData);
 }
 
 function canControlMusic(member, player) {
@@ -353,9 +341,6 @@ async function canUseMusicAction(member, player, action) {
     const perm = actionToPermission(action);
     if (!perm || !member?.id) return false;
 
-    // Server Admin has full access
-    if (isServerAdmin(member)) return true;
-
     const guildId = player?.guildId || member.guild?.id;
     const voiceChannelId = player?.voiceChannel || member.voice?.channel?.id;
     if (player?.voiceChannel && member.voice?.channel?.id !== player.voiceChannel) return false;
@@ -367,13 +352,6 @@ async function canUseMusicAction(member, player, action) {
 
     // DJ has full access
     if (isDj(member, player, guildData)) return true;
-
-    // If only 1 human in VC, effectively DJ
-    const vc = member.voice?.channel;
-    if (vc?.members) {
-        const humans = vc.members.filter((m) => !m.user?.bot);
-        if (humans.size <= 1) return true;
-    }
 
     const userId = String(member.id);
     const roleIds = member.roles?.cache ? Array.from(member.roles.cache.keys()) : [];
@@ -416,7 +394,7 @@ async function canUseMusicAction(member, player, action) {
         return true;
     }
 
-    // All other controls are DJ/admin only by default
+    // All other controls are DJ-only by default
     return false;
 }
 
@@ -763,7 +741,7 @@ module.exports = {
     resetSessionPermissions,
     isServerAdmin,
     isDj,
-    isSessionStarterOrAdmin,
+    isSessionOwnerOrDj,
     grantPermission,
     denyPermission,
     resetPermissions,

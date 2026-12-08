@@ -4,7 +4,7 @@ module.exports = {
     node: {
         host: "193.226.78.187",
         password: "zealooser",
-        port: 2054,
+        port: 5665,
         secure: false,
         name: "Main",
     },

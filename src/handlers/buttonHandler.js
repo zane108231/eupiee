@@ -51,8 +51,21 @@ async function handleButtonInteraction(client, interaction) {
         const prefix = require("../utils/prefixStore").getPrefix(
             interaction.guildId || interaction.guild?.id
         );
-        const { embed, components } = require("../commands/help")
-            .buildCommandDetailEmbed(commandName, prefix);
+        const helpCommand = require("../commands/help");
+        const { embed, components } = helpCommand.buildCommandDetailEmbed(
+            commandName,
+            prefix
+        );
+        if (
+            helpCommand.getCommandHelpInfo(commandName)?.detailFormat ===
+            "permission"
+        ) {
+            return interaction.reply({
+                embeds: [embed],
+                components,
+                flags: MessageFlags.Ephemeral,
+            });
+        }
         if (
             commandName.toLowerCase().replace(/[-_]/g, " ").trim() ===
             "transfer ownership"

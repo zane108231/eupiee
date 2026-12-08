@@ -7,10 +7,13 @@ const {
     createCouldNotPlayEmbed,
     getCouldNotPlayDescription,
     getTrackSourceEmoji,
+    getTrackSourceEmojiSeparator,
 } = require("../utils/components");
 const { recordIncident } = require("../utils/incidents");
 const {
     markPlayerIdle,
+    markPlayerTrackStarted,
+    markPlayerTrackEnded,
     markIntentionalDisconnect,
     clearPlayerIdleTimeout,
     clearPlayerPauseTimeout,
@@ -300,7 +303,7 @@ function buildStartedPlayingEmbed(client, player, track, settings) {
     const embed = new EmbedBuilder()
         .setColor(0x4f545c)
         .setDescription(
-            `${getTrackSourceEmoji(client, player, track)} Started playing ${trackText}`
+            `${getTrackSourceEmoji(client, player, track)}${getTrackSourceEmojiSeparator(track)}Started playing ${trackText}`
         );
     if (settings?.textAnnounceExtended) {
         const info = track?.info || {};
@@ -714,6 +717,8 @@ function setupPlayerHandler(client) {
                 return;
             }
 
+            markPlayerTrackStarted(player, track);
+
             if (player._commandPlaybackEndTimer) {
                 clearInterval(player._commandPlaybackEndTimer);
                 player._commandPlaybackEndTimer = null;
@@ -968,6 +973,8 @@ function setupPlayerHandler(client) {
     // NOTE: Riffy doesn't reliably emit trackEnd, so we use trackStart fallback and queueEnd instead
     client.riffy.on("trackEnd", async (player, track, payload) => {
         try {
+            markPlayerTrackEnded(player, track);
+
             if (player._commandPlaybackEndTimer) {
                 clearInterval(player._commandPlaybackEndTimer);
                 player._commandPlaybackEndTimer = null;
@@ -1143,6 +1150,8 @@ function setupPlayerHandler(client) {
                 return;
             }
 
+            markPlayerIdle(player);
+
             // Check if the voice channel still exists
             const channel = client.channels.cache.get(player.voiceChannel);
             if (!channel) {
@@ -1201,9 +1210,6 @@ function setupPlayerHandler(client) {
             // Stop voice channel monitoring
             stopVoiceChannelMonitoring(player.guildId, client.botId);
 
-            // Riffy leaves player.current on the finished track. Clear it so
-            // the next !play starts playback instead of only enqueueing.
-            markPlayerIdle(player);
             await updateVoiceStatus(
                 client,
                 player,
@@ -1490,4 +1496,5 @@ module.exports = {
     startVoiceChannelMonitoring,
     stopVoiceChannelMonitoring,
     shouldAnnounceTrackStart,
+    updateVoiceStatus,
 };

@@ -1,5 +1,8 @@
 const { endSession } = require("./mongoStats");
-const { removeSavedSession } = require("./playbackRecovery");
+const {
+    cancelPendingResume,
+    removeSavedSession,
+} = require("./playbackRecovery");
 const {
     markIntentionalDisconnect,
     clearPlayerPauseTimeout,
@@ -7,6 +10,10 @@ const {
 } = require("./playback");
 
 function initiatePlayerStop(player) {
+    cancelPendingResume(player);
+    clearTimeout(player._sessionPersistTimeout);
+    player._sessionPersistTimeout = null;
+
     const sessionId = player.currentSessionId;
     const listenedMs = player.position ||
         (player.sessionStartedAt ? Date.now() - player.sessionStartedAt : 0);

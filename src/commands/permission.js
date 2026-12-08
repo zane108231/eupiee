@@ -8,9 +8,7 @@ const {
     AVAILABLE_PERMISSIONS,
     ALL_PERMISSIONS,
     normalizePermission,
-    resolvePermissions,
-    isSessionStarterOrAdmin,
-    isServerAdmin,
+    isSessionOwnerOrDj,
     isDj,
     grantPermission,
     denyPermission,
@@ -26,6 +24,39 @@ function formatAvailablePermissions() {
         .join("\n");
 }
 
+function replyInvalidPermission(interaction, permission) {
+    const embed = new EmbedBuilder()
+        .setColor(0xed4245)
+        .setDescription(
+            `${permission} is not a valid permission\n\n**Available permissions**\n${formatAvailablePermissions()}`
+        );
+    const payload = { embeds: [embed] };
+    if (!interaction.message) payload.flags = MessageFlags.Ephemeral;
+    return interaction.reply(payload);
+}
+
+function replyInvalidUser(interaction, user) {
+    const embed = new EmbedBuilder()
+        .setColor(0xed4245)
+        .setDescription(`${user} is not a valid user`);
+    const payload = { embeds: [embed] };
+    if (!interaction.message) payload.flags = MessageFlags.Ephemeral;
+    return interaction.reply(payload);
+}
+
+function replyUsage(interaction, commandName) {
+    const info = require("./help").getCommandHelpInfo(commandName);
+    if (!info) {
+        throw new Error(`Missing permission help information for "${commandName}".`);
+    }
+    const prefix = getPrefix(interaction.guild?.id);
+    const payload = {
+        content: `Usage: ${prefix}${info.usage}\nDescription: ${info.desc}`,
+    };
+    if (!interaction.message) payload.flags = MessageFlags.Ephemeral;
+    return interaction.reply(payload);
+}
+
 function parseTarget(interaction, tokens, defaultType = "everyone") {
     // 1. Check slash options
     const slashUser = interaction.options?.getUser?.("user") || interaction.options?.getUser?.("target");
@@ -36,18 +67,51 @@ function parseTarget(interaction, tokens, defaultType = "everyone") {
     if (slashRole) {
         return { type: "role", id: slashRole.id, name: slashRole.name, obj: slashRole };
     }
+    const slashTarget = interaction.options?.getString?.("target")?.trim();
+    if (slashTarget) {
+        const normalized = slashTarget.toLowerCase();
+        if (normalized === "everyone" || normalized === "@everyone") {
+            return { type: "everyone", id: "everyone", name: "everyone" };
+        }
+        if (normalized === "all") {
+            return { type: "all", id: "all", name: "all" };
+        }
+        if (slashTarget.startsWith("@") && !slashTarget.startsWith("<@")) {
+            return { type: "invalid-user", input: slashTarget };
+        }
+        const idMatch = slashTarget.match(/^<@!?(\d+)>$/);
+        const roleMatch = slashTarget.match(/^<@&(\d+)>$/);
+        const id = idMatch?.[1] || roleMatch?.[1] || slashTarget;
+        if (/^\d{17,20}$/.test(id)) {
+            if (roleMatch || interaction.guild?.roles?.cache?.has(id)) {
+                const role = interaction.guild?.roles?.cache?.get(id);
+                return { type: "role", id, name: role?.name || id };
+            }
+            const user = interaction.guild?.members?.cache?.get(id)?.user;
+            return { type: "user", id, name: user?.username || id };
+        }
+        return { type: "invalid-user", input: slashTarget };
+    }
 
     // 2. Check message mentions
     const mentions = interaction.message?.mentions;
     if (mentions) {
         if (mentions.roles?.size) {
             const role = mentions.roles.first();
+            const mentionIndex = tokens.findIndex((token) =>
+                new RegExp(`^<@&?${role.id}>$`).test(token)
+            );
+            if (mentionIndex !== -1) tokens.splice(mentionIndex, 1);
             return { type: "role", id: role.id, name: role.name, obj: role };
         }
         const botId = interaction.client?.user?.id;
         const users = mentions.users?.filter((u) => u.id !== botId);
         if (users?.size) {
             const user = users.first();
+            const mentionIndex = tokens.findIndex((token) =>
+                new RegExp(`^<@!?${user.id}>$`).test(token)
+            );
+            if (mentionIndex !== -1) tokens.splice(mentionIndex, 1);
             return { type: "user", id: user.id, name: user.username, obj: user };
         }
     }
@@ -77,6 +141,10 @@ function parseTarget(interaction, tokens, defaultType = "everyone") {
             tokens.splice(i, 1);
             const role = interaction.guild?.roles?.cache?.get(id);
             return { type: "role", id, name: role ? role.name : id };
+        }
+        if (token.startsWith("@") && token !== "@everyone") {
+            const input = tokens.splice(i, 1)[0];
+            return { type: "invalid-user", input };
         }
         // Match raw ID
         if (/^\d{17,20}$/.test(token)) {
@@ -161,11 +229,11 @@ module.exports = {
     ],
     data: new SlashCommandBuilder()
         .setName("permission")
-        .setDescription("Allow or deny music controls for users or roles")
+        .setDescription("Manage music permissions (active session owner/DJ only)")
         .addSubcommand((sub) =>
             sub
                 .setName("allow")
-                .setDescription("Allow a specific permission for the current session or server")
+                .setDescription("Allow a permission (active session owner/DJ only)")
                 .addStringOption((opt) =>
                     opt
                         .setName("permission")
@@ -189,7 +257,7 @@ module.exports = {
         .addSubcommand((sub) =>
             sub
                 .setName("deny")
-                .setDescription("Deny a specific permission for the current session or server")
+                .setDescription("Deny a permission (active session owner/DJ only)")
                 .addStringOption((opt) =>
                     opt
                         .setName("permission")
@@ -213,7 +281,7 @@ module.exports = {
         .addSubcommand((sub) =>
             sub
                 .setName("reset")
-                .setDescription("Reset permissions of a session or user")
+                .setDescription("Reset permissions (active session owner/DJ only)")
                 .addStringOption((opt) => opt.setName("target").setDescription("role, user, everyone, or all").setRequired(false))
                 .addStringOption((opt) =>
                     opt
@@ -245,48 +313,54 @@ module.exports = {
         const player = targetRiffy?.players?.get(guildId) || null;
 
         // Parse command name and raw tokens
-        const invoked = (interaction.commandName || "").toLowerCase();
+        const invoked = String(
+            interaction.matchedAlias || interaction.commandName || ""
+        ).toLowerCase();
         let tokens = Array.isArray(interaction.args) ? [...interaction.args] : [];
 
-        // Check invoked name for fused aliases
-        let mode = null;
+        // Resolve slash subcommands and fused prefix aliases.
+        let mode = !interaction.message
+            ? interaction.options?.getSubcommand?.(false)?.toLowerCase() || null
+            : null;
+        if (!["allow", "deny", "reset"].includes(mode)) mode = null;
+        const fusedAlias = invoked.replace(/\s+/g, "");
         if (
-            invoked === "permissionsallowall" ||
-            invoked === "permissionallowall" ||
-            invoked === "allowallpermissions"
+            fusedAlias === "permissionsallowall" ||
+            fusedAlias === "permissionallowall" ||
+            fusedAlias === "allowallpermissions"
         ) {
             mode = "allow all";
         } else if (
-            invoked === "permissionsdenyall" ||
-            invoked === "permissiondenyall" ||
-            invoked === "denyallpermissions" ||
-            invoked === "permissionsremoveall" ||
-            invoked === "permissionremoveall" ||
-            invoked === "removeallpermissions"
+            fusedAlias === "permissionsdenyall" ||
+            fusedAlias === "permissiondenyall" ||
+            fusedAlias === "denyallpermissions" ||
+            fusedAlias === "permissionsremoveall" ||
+            fusedAlias === "permissionremoveall" ||
+            fusedAlias === "removeallpermissions"
         ) {
             mode = "deny all";
         } else if (
-            invoked === "permissionsreset" ||
-            invoked === "permissionreset" ||
-            invoked === "resetpermissions"
+            fusedAlias === "permissionsreset" ||
+            fusedAlias === "permissionreset" ||
+            fusedAlias === "resetpermissions"
         ) {
             mode = "reset";
         } else if (
-            invoked === "permissionsallow" ||
-            invoked === "permissionallow" ||
-            invoked === "allowpermission" ||
-            invoked === "permissionsadd" ||
-            invoked === "permissionadd" ||
-            invoked === "addpermission"
+            fusedAlias === "permissionsallow" ||
+            fusedAlias === "permissionallow" ||
+            fusedAlias === "allowpermission" ||
+            fusedAlias === "permissionsadd" ||
+            fusedAlias === "permissionadd" ||
+            fusedAlias === "addpermission"
         ) {
             mode = "allow";
         } else if (
-            invoked === "permissionsdeny" ||
-            invoked === "permissiondeny" ||
-            invoked === "denypermission" ||
-            invoked === "permissionsremove" ||
-            invoked === "permissionremove" ||
-            invoked === "removepermission"
+            fusedAlias === "permissionsdeny" ||
+            fusedAlias === "permissiondeny" ||
+            fusedAlias === "denypermission" ||
+            fusedAlias === "permissionsremove" ||
+            fusedAlias === "permissionremove" ||
+            fusedAlias === "removepermission"
         ) {
             mode = "deny";
         }
@@ -321,6 +395,12 @@ module.exports = {
         if (!mode) {
             mode = "view";
         }
+        if (mode === "allow all" || mode === "deny all") {
+            if (tokens[0]?.toLowerCase() === mode.split(" ")[0]) {
+                tokens.shift();
+                if (tokens[0]?.toLowerCase() === "all") tokens.shift();
+            }
+        }
 
         // Extract scope (--server, --self, --session)
         let scope = parseScope(tokens);
@@ -329,39 +409,74 @@ module.exports = {
         }
 
         // Parse target
-        const target = parseTarget(interaction, tokens, mode === "view" ? "everyone" : "everyone");
+        const target = parseTarget(
+            interaction,
+            tokens,
+            mode === "view" ? "everyone" : null
+        );
 
         // Parse permission (for allow / deny)
         let rawPerm = interaction.options?.getString?.("permission") || null;
         if (!rawPerm && tokens.length > 0) {
             rawPerm = tokens.join(" ").trim();
         }
+        if (target?.type === "invalid-user") {
+            return replyInvalidUser(interaction, target.input);
+        }
+        if (target?.type === "all" && mode !== "reset") {
+            return replyUsage(
+                interaction,
+                mode === "allow all"
+                    ? "permissions allow all"
+                    : mode === "deny all"
+                      ? "permissions deny all"
+                      : mode === "allow" || mode === "deny"
+                        ? `permission ${mode}`
+                        : "permissions"
+            );
+        }
+        if (
+            ["allow", "deny", "allow all", "deny all", "reset"].includes(mode) &&
+            !target
+        ) {
+            const usageNames = {
+                "allow all": "permissions allow all",
+                "deny all": "permissions deny all",
+            };
+            return replyUsage(
+                interaction,
+                usageNames[mode] || `permission ${mode}`
+            );
+        }
+        if ((mode === "allow" || mode === "deny") && !rawPerm) {
+            return replyUsage(interaction, `permission ${mode}`);
+        }
+        const normalizedPermission =
+            mode === "allow" || mode === "deny"
+                ? normalizePermission(rawPerm)
+                : null;
+        if (
+            (mode === "allow" || mode === "deny") &&
+            !normalizedPermission
+        ) {
+            return replyInvalidPermission(interaction, rawPerm);
+        }
 
         // --- AUTHORIZATION CHECK ---
-        if (mode === "allow" || mode === "deny" || mode === "allow all" || mode === "deny all" || mode === "reset") {
-            if (scope === "server") {
-                if (!isServerAdmin(interaction.member)) {
-                    return interaction.reply({
-                        content: "❌ Only server admins can change server-wide permissions.",
-                        flags: MessageFlags.Ephemeral,
-                    });
-                }
-            } else if (scope === "session") {
-                if (!voiceChannelId) {
-                    return interaction.reply({
-                        content: "❌ Join the voice channel for the session you want to configure, or use `--server` for server-wide permissions.",
-                        flags: MessageFlags.Ephemeral,
-                    });
-                }
-                const canManage = isSessionStarterOrAdmin(interaction.member, interaction.guild, player, guildData);
-                if (!canManage) {
-                    return interaction.reply({
-                        content: "❌ Only the session starter (the person who started this music) or server admins can change music permissions.",
-                        flags: MessageFlags.Ephemeral,
-                    });
-                }
+        if (["allow", "deny", "allow all", "deny all", "reset"].includes(mode)) {
+            if (
+                !voiceChannelId ||
+                !isSessionOwnerOrDj(
+                    interaction.member,
+                    player,
+                    guildData
+                )
+            ) {
+                return interaction.reply({
+                    content: "❌ Only the active session owner or DJ can change music permissions. An active Euphie session is required; server admin status does not grant access.",
+                    flags: MessageFlags.Ephemeral,
+                });
             }
-            // self scope is allowed for the caller
         }
 
         // --- EXECUTE SUBCOMMANDS ---
@@ -369,78 +484,59 @@ module.exports = {
         // 1. ALLOW ALL
         if (mode === "allow all") {
             await grantPermission(guildId, target, "all", scope, interaction.user.id, voiceChannelId);
-            const targetDisplay = formatTargetDisplay(target);
             const embed = new EmbedBuilder()
                 .setColor(0x00FF00)
-                .setDescription(`Allowed all permissions for ${targetDisplay} (${scope})`);
+                .setDescription("Permissions have been updated");
             return interaction.reply({ embeds: [embed] });
         }
 
         // 2. DENY ALL
         if (mode === "deny all") {
             await denyPermission(guildId, target, "all", scope, interaction.user.id, voiceChannelId);
-            const targetDisplay = formatTargetDisplay(target);
             const embed = new EmbedBuilder()
-                .setColor(0xED4245)
-                .setDescription(`Denied all permissions for ${targetDisplay} (${scope})`);
+                .setColor(0x00FF00)
+                .setDescription("Permissions have been updated");
             return interaction.reply({ embeds: [embed] });
         }
 
         // 3. RESET
         if (mode === "reset") {
             await resetPermissions(guildId, target, scope, interaction.user.id, voiceChannelId);
-            const targetDisplay = formatTargetDisplay(target);
             const embed = new EmbedBuilder()
                 .setColor(0x00FF00)
-                .setDescription(`Reset permissions for ${targetDisplay} (${scope})`);
+                .setDescription("Permissions have been updated");
             return interaction.reply({ embeds: [embed] });
         }
 
         // 4. ALLOW A SPECIFIC PERMISSION
         if (mode === "allow") {
-            if (!rawPerm) {
-                return interaction.reply({
-                    content: `❌ Please specify a permission to allow.\nAvailable permissions:\n${formatAvailablePermissions()}`,
-                    flags: MessageFlags.Ephemeral,
-                });
-            }
-            const perm = normalizePermission(rawPerm);
-            if (!perm) {
-                return interaction.reply({
-                    content: `❌ Unknown permission: \`${rawPerm}\`.\nAvailable permissions:\n${formatAvailablePermissions()}`,
-                    flags: MessageFlags.Ephemeral,
-                });
-            }
-
-            await grantPermission(guildId, target, perm, scope, interaction.user.id, voiceChannelId);
-            const targetDisplay = formatTargetDisplay(target);
+            await grantPermission(
+                guildId,
+                target,
+                normalizedPermission,
+                scope,
+                interaction.user.id,
+                voiceChannelId
+            );
             const embed = new EmbedBuilder()
                 .setColor(0x00FF00)
-                .setDescription(`Allowed \`${perm}\` for ${targetDisplay} (${scope})`);
+                .setDescription("Permissions have been updated");
             return interaction.reply({ embeds: [embed] });
         }
 
         // 5. DENY A SPECIFIC PERMISSION
         if (mode === "deny") {
-            if (!rawPerm) {
-                return interaction.reply({
-                    content: `❌ Please specify a permission to deny.\nAvailable permissions:\n${formatAvailablePermissions()}`,
-                    flags: MessageFlags.Ephemeral,
-                });
-            }
-            const perm = normalizePermission(rawPerm);
-            if (!perm) {
-                return interaction.reply({
-                    content: `❌ Unknown permission: \`${rawPerm}\`.\nAvailable permissions:\n${formatAvailablePermissions()}`,
-                    flags: MessageFlags.Ephemeral,
-                });
-            }
-
-            await denyPermission(guildId, target, perm, scope, interaction.user.id, voiceChannelId);
-            const targetDisplay = formatTargetDisplay(target);
+            await denyPermission(
+                guildId,
+                target,
+                normalizedPermission,
+                scope,
+                interaction.user.id,
+                voiceChannelId
+            );
             const embed = new EmbedBuilder()
-                .setColor(0xED4245)
-                .setDescription(`Denied \`${perm}\` for ${targetDisplay} (${scope})`);
+                .setColor(0x00FF00)
+                .setDescription("Permissions have been updated");
             return interaction.reply({ embeds: [embed] });
         }
 
@@ -468,7 +564,6 @@ module.exports = {
 
             // Check member status if viewing a user in a session
             const memberObj = target.type === "user" ? interaction.guild?.members?.cache?.get(targetId) : null;
-            const isUserAdmin = memberObj ? isServerAdmin(memberObj) : false;
             const isUserDj = memberObj ? isDj(memberObj, player, guildData) : false;
 
             const lines = ALL_PERMISSIONS.map((permName) => {
@@ -478,7 +573,7 @@ module.exports = {
                 if (isSelf && userData?.selfPermissions) {
                     if (userData.selfPermissions.allows?.includes(permName)) isAllowed = true;
                     if (userData.selfPermissions.denies?.includes(permName)) isAllowed = false;
-                } else if (scope === "session" && (isUserAdmin || isUserDj)) {
+                } else if (scope === "session" && isUserDj) {
                     isAllowed = true;
                 } else {
                     if (isTargetEveryone) {
@@ -515,7 +610,9 @@ module.exports = {
 
             const embed = new EmbedBuilder()
                 .setColor(0x5865F2)
-                .setTitle(`🔐 Permissions • ${targetDisplay} (${scope})`)
+                .setTitle(
+                    `🔐 Permissions • ${targetDisplay} (${scope})`
+                )
                 .setDescription(lines.join("\n"))
                 .setFooter({
                     text: `Usage: ${prefix}permission allow ${targetDisplay === "everyone" ? "everyone" : "@user"} <permission>`,

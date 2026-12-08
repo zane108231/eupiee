@@ -14,13 +14,29 @@ const { getGuildData } = require("../utils/mongoGuildData");
 const { getServerSettings } = require("../utils/serverSettings");
 
 const SETTING_OPTION_DEFINITIONS = [
-    "`server` - force the command to use the server properties",
-    "`self` - force the command to use your own properties",
-    "`session` - force the command to use the session properties",
+    "`--server` - force the command to use server-wide properties",
+    "`--session` - force the command to use the current voice-channel session (default when in a voice channel)",
+    "`--self` - force the command to use your personal properties (default outside a voice channel)",
 ];
 const SETTING_OPTIONS = ["--server", "--self", "--session"];
+const PERMISSION_OPTION_DEFINITIONS = [
+    "`server` - force the command to use server-wide permissions",
+    "`self` - force the command to use your own permissions",
+    "`session` - force the command to use the session permissions",
+    "Only the active session owner or DJ can change rules while in the active voice channel; server admin status does not grant access",
+    "Permission changes cannot be queued while offline",
+];
+const PERMISSION_OPTIONS = ["--server", "--self", "--session"];
 
-function settingHelp(name, desc, usage, examples, aliases, templateVariables) {
+function settingHelp(
+    name,
+    desc,
+    usage,
+    examples,
+    aliases,
+    templateVariables,
+    detailDescription
+) {
     return {
         name,
         desc,
@@ -30,7 +46,22 @@ function settingHelp(name, desc, usage, examples, aliases, templateVariables) {
         options: SETTING_OPTIONS,
         optionDefinitions: SETTING_OPTION_DEFINITIONS,
         templateVariables,
+        detailDescription,
         detailFormat: "setting",
+    };
+}
+
+function permissionHelp(name, desc, usage, examples, aliases, includePermissions = false) {
+    return {
+        name,
+        desc,
+        usage,
+        examples,
+        aliases,
+        optionDefinitions: PERMISSION_OPTION_DEFINITIONS,
+        options: PERMISSION_OPTIONS,
+        includePermissions,
+        detailFormat: "permission",
     };
 }
 
@@ -100,6 +131,43 @@ const HELP_PAGES = [
                     { name: "start time", desc: "Set the start position of the current track", usage: "start time <time>" },
                     { name: "volume", desc: "Change the volume", usage: "volume <0-200>", aliases: ["vol", "v"] },
                     { name: "wind to", desc: "Wind to the desired position in the track", usage: "wind to <time>" },
+                ],
+            },
+            {
+                name: "Audio Filters",
+                commands: [
+                    {
+                        name: "8d",
+                        desc: "Applies an 8D audio effect, speed can be set anywhere between 1.0-10.0, the default speed is 2.5 (should take 8 seconds for 1 rotation)",
+                        usage: "8d <speed>",
+                        detailFormat: "audio-filter",
+                        optionDefinitions: [
+                            "`--add` - Combine this filter with any previous enabled filters",
+                        ],
+                        options: ["--add"],
+                        sessionPermission: "`audio_filter` - Required to execute the command",
+                        examples: ["8d", "8d 5", "8d off"],
+                        aliases: ["eightd", "8d audio"],
+                    },
+                    {
+                        name: "bassboost",
+                        desc: "Set the bass boost strength",
+                        usage: "bassboost <level>",
+                        detailFormat: "audio-filter",
+                        optionDefinitions: [
+                            "`--add` - Combine this filter with any previous enabled filters",
+                        ],
+                        options: ["--add"],
+                        sessionPermission: "`audio_filter` - Required to execute the command",
+                        examples: [
+                            "bassboost default",
+                            "bassboost soft",
+                            "bassboost hard",
+                            "bassboost extreme",
+                            "bassboost unbearable",
+                        ],
+                        aliases: ["bass boost", "bb"],
+                    },
                 ],
             },
         ],
@@ -512,14 +580,16 @@ const HELP_PAGES = [
                 commands: [
                     settingHelp(
                         "set stage announce",
-                        "Set whether or not the bot should update the stage channel topic to the title of the currently playing track",
+                        "Update the stage channel topic to the currently playing track",
                         "set stage announce <enabled>",
                         ["set stage announce enable", "set stage announce disable", "set stage announce default"],
-                        ["toggle stage announce", "stage announce toggle", "toggle stageannounce", "stageannounce toggle", "stageannounce set", "set stageannounce", "stage announce set"]
+                        ["toggle stage announce", "stage announce toggle", "toggle stageannounce", "stageannounce toggle", "stageannounce set", "set stageannounce", "stage announce set"],
+                        undefined,
+                        "Set whether or not the bot should update the stage channel topic to the title of the currently playing track"
                     ),
                     settingHelp(
                         "set stage announce template",
-                        "Set the stage channel topic template, the template will be used to determine what the topic will be set as.",
+                        "Set the stage channel topic template",
                         "set stage announce template <template>",
                         ["set stage announce template ${track.title}", "set stage announce template [${track.duration}] ${track.title}", "set stage announce template 24/7 Music - [${track.title}]"],
                         ["stage announce template set", "set stageannouncetemplate", "stageannouncetemplate set"],
@@ -535,7 +605,8 @@ const HELP_PAGES = [
                             "`\${requester.name}` - The name of the user",
                             "`\${requester.tag}` - The tag of the user",
                             "`\${requester.id}` - The id of the user",
-                        ].join("\n")
+                        ].join("\n"),
+                        "Set the stage channel topic template, the template will be used to determine what the topic will be set as."
                     ),
                 ],
             },
@@ -544,14 +615,16 @@ const HELP_PAGES = [
                 commands: [
                     settingHelp(
                         "set voice status announce",
-                        "Set whether or not the bot should update the voice channel status to the title of the currently playing track",
+                        "Update the voice channel status to the currently playing track",
                         "set voice status announce <enabled>",
                         ["set voice status announce enable", "set voice status announce disable", "set voice status announce default"],
-                        ["toggle voice status announce", "voice status announce toggle", "toggle voicestatusannounce", "voicestatusannounce toggle", "voice status announce set", "set voicestatusannounce", "voicestatusannounce set"]
+                        ["voice status", "toggle voice status announce", "voice status announce toggle", "toggle voicestatusannounce", "voicestatusannounce toggle", "voice status announce set", "set voicestatusannounce", "voicestatusannounce set"],
+                        undefined,
+                        "Set whether or not the bot should update the voice channel status to the title of the currently playing track"
                     ),
                     settingHelp(
                         "set voice status announce template",
-                        "Set the voice channel status template, the template will be used to determine what the status will be set to.",
+                        "Set the voice channel status template",
                         "set voice status announce template <template>",
                         ["set voice status announce template Playing: ${track.title} by ${track.author}", "set voice status announce template [${track.duration}] ${track.title}", "set voice status announce template 24/7 Music - [${track.title}]"],
                         ["voice status announce template set", "set voicestatusannouncetemplate", "voicestatusannouncetemplate set"],
@@ -568,7 +641,8 @@ const HELP_PAGES = [
                             "`\${requester.name}` - The name of the user",
                             "`\${requester.tag}` - The tag of the user",
                             "`\${requester.id}` - The id of the user",
-                        ].join("\n")
+                        ].join("\n"),
+                        "Set the voice channel status template, the template will be used to determine what the status will be set to."
                     ),
                     settingHelp(
                         "set voice status announce default status",
@@ -596,17 +670,73 @@ const HELP_PAGES = [
     {
         page: 12,
         title: "Permissions",
-        description: "Commands used for configuring session permissions",
+        description: "Commands used to view and configure music permissions. Only the active session owner or DJ can change rules, regardless of server admin status.",
         sections: [
             {
                 name: "Commands",
                 commands: [
-                    { name: "permissions", desc: "Get the permissions of the current session or a user", usage: "permissions" },
-                    { name: "permission deny", desc: "Deny a specific permission for the current session", usage: "permission deny <user|role|everyone> <permission>" },
-                    { name: "permission allow", desc: "Allow a specific permission for the current session", usage: "permission allow <user|role|everyone> <permission>" },
-                    { name: "permissions reset", desc: "Reset the permissions of a session or user", usage: "permissions reset <user|role|everyone>" },
-                    { name: "permissions deny all", desc: "Deny all permissions for the current session", usage: "permissions deny all <user|role|everyone>" },
-                    { name: "permissions allow all", desc: "Allow all permissions", usage: "permissions allow all <user|role|everyone>" },
+                    permissionHelp(
+                        "permissions",
+                        "Get the configured permissions of the current session or user. Viewing works outside a voice channel; permission changes require the active session owner or DJ to be in the active voice channel. If you are in a session, no option was provided and the guild is using combine as the permission mode this will return the effective permissions of the current session meaning both the user and server's permissions combined together",
+                        "permissions <role | user | everyone> [--session|--server|--self]",
+                        ["permissions @Joakim", "permissions everyone", "permissions --server", "permissions --self"],
+                        ["perms"]
+                    ),
+                    permissionHelp(
+                        "permission deny",
+                        "Deny a specific permission for the current session",
+                        "permission deny <role | user | everyone> <permission> [--session|--server|--self]",
+                        ["permission deny everyone add track", "permission deny @Joakim remove track"],
+                        [
+                            "permissions remove", "permission remove", "remove permission", "permissions deny",
+                            "denypermission", "permissiondeny", "deny permission", "permissionsdeny",
+                        ],
+                        true
+                    ),
+                    permissionHelp(
+                        "permission allow",
+                        "Allow a specific permission for the current session",
+                        "permission allow <role | user | everyone> <permission> [--session|--server|--self]",
+                        ["permission allow everyone add track", "permission allow @Joakim remove track"],
+                        [
+                            "permissions allow", "permissionsallow", "allow permission", "permissions add",
+                            "permission add", "add permission", "permissionallow", "allowpermission",
+                            "permissionsadd", "permissionadd",
+                        ],
+                        true
+                    ),
+                    permissionHelp(
+                        "permissions reset",
+                        "Reset the permissions of a session or user",
+                        "permissions reset <role | user | everyone | all> [--session|--server|--self]",
+                        ["permissions reset @Joakim", "permissions reset everyone"],
+                        [
+                            "reset permissions", "permissionsreset", "permission reset",
+                            "permissionreset", "resetpermissions",
+                        ]
+                    ),
+                    permissionHelp(
+                        "permissions deny all",
+                        "Deny all permission for the current session",
+                        "permissions deny all <role | user | everyone> [--session|--server|--self]",
+                        ["permissions deny all everyone", "permissions deny all @Joakim"],
+                        [
+                            "permissions remove all", "remove all permissions", "permission remove all",
+                            "deny all permissions", "permissiondenyall", "denyallpermissions",
+                            "permissionremoveall", "permission deny all",
+                        ]
+                    ),
+                    permissionHelp(
+                        "permissions allow all",
+                        "Allow all permissions",
+                        "permissions allow all <role | user | everyone> [--session|--server|--self]",
+                        ["permissions allow all everyone", "permissions allow all @Joakim"],
+                        [
+                            "allow all permissions", "permission allow all", "permissionsallowall",
+                            "allowallpermissions", "permissionallowall", "add all permissions",
+                            "permissions add all", "permission add all",
+                        ]
+                    ),
                 ],
             },
         ],
@@ -668,7 +798,22 @@ const HELP_PAGES = [
                 commands: [
                     { name: "session mode", desc: "See the current session mode settings", usage: "session mode" },
                     { name: "session mode set", desc: "Set the session control mode for all sessions in the server", usage: "session mode set <mode>" },
-                    { name: "permission mode set", desc: "Set the permission mode for all sessions", usage: "permission mode set <mode>" },
+                    {
+                        name: "permission mode set",
+                        desc: "Set the permission mode for all sessions",
+                        detailDescription: "Set how permissions are evaluated across sessions. Available modes are `user`, `server`, and `combine`. Only server admins can change this setting, and session mode must be `server` first.",
+                        usage: "permission mode set <mode>",
+                        examples: [
+                            "permission mode set user",
+                            "permission mode set server",
+                            "permission mode set combine",
+                        ],
+                        aliases: [
+                            "permissions mode set",
+                            "set permission mode",
+                            "set permissions mode",
+                        ],
+                    },
                     { name: "properties mode set", desc: "Set the properties mode for all sessions", usage: "properties mode set <mode>" },
                     { name: "properties combine mode set", desc: "Set the properties combine mode for all sessions", usage: "properties combine mode set <mode>" },
                 ],
@@ -718,6 +863,7 @@ const REFERENCE_COMMAND_DETAILS = {
             "play see you again",
             "play see you again --insert",
             "play https://open.spotify.com/track/2JzZzZUQj3Qff7wapcbKjc",
+            "play https://music.apple.com/us/playlist/buzzworthy/pl.b879b0aae78e4752bcc82247977a9f3d",
         ],
         aliases: ["p"],
     },
@@ -1030,6 +1176,37 @@ for (const page of HELP_PAGES) {
 
 const TOTAL_PAGES = HELP_PAGES.length;
 
+const PERMISSION_HELP_SEARCH_ENTRIES = [
+    {
+        name: "permissions",
+        description: "Get the permissions of the current session or a user",
+    },
+    {
+        name: "permission deny",
+        description: "Deny a specific permission for the current session",
+    },
+    {
+        name: "permission allow",
+        description: "Allow a specific permission for the current session",
+    },
+    {
+        name: "permissions reset",
+        description: "Reset the permissions of a session or user",
+    },
+    {
+        name: "permission mode set",
+        description: "Set the permission mode for all sessions",
+    },
+    {
+        name: "permissions deny all",
+        description: "Deny all permission for the current session",
+    },
+    {
+        name: "permissions allow all",
+        description: "Allow all permissions",
+    },
+];
+
 // Session storage for interactive help navigation (messageId -> state)
 const helpSessions = new Map();
 const HELP_SESSION_TIMEOUT_MS = 15 * 60 * 1000;
@@ -1171,6 +1348,36 @@ function buildPageComponents(pageNumber) {
     return [selectRow, navRow];
 }
 
+function buildPermissionHelpSearchEmbed() {
+    const commandList = PERMISSION_HELP_SEARCH_ENTRIES.map(
+        ({ name, description }, index) =>
+            `${index + 1}. **${name}:** *${description}*`
+    ).join("\n");
+    return new EmbedBuilder()
+        .setColor(0x2b2d31)
+        .setDescription(`Page **1/1**\n\n${commandList}\n\n-# cancel`);
+}
+
+function buildPermissionHelpSearchComponents() {
+    const selectMenu = new StringSelectMenuBuilder()
+        .setCustomId("help_permission_search_select")
+        .setPlaceholder("Make a selection")
+        .setMinValues(1)
+        .setMaxValues(1);
+
+    PERMISSION_HELP_SEARCH_ENTRIES.forEach(({ name, description }, index) => {
+        const numberEmoji = `${index + 1}\uFE0F\u20E3`;
+        selectMenu.addOptions(
+            new StringSelectMenuOptionBuilder()
+                .setLabel(`${name}: ${description}`.slice(0, 100))
+                .setValue(String(index + 1))
+                .setEmoji(numberEmoji)
+        );
+    });
+
+    return [new ActionRowBuilder().addComponents(selectMenu)];
+}
+
 /**
  * Build detailed command information embed matching the new UI design
  */
@@ -1250,11 +1457,94 @@ function buildCommandDetailEmbed(commandName, prefix = "e!") {
     const description =
         foundCmd.name === "sort"
             ? "Sort the queue, the queue will start over by the default, if you want it to continue from the current song you can specify it in the argument"
-            : foundCmd.desc;
+            : foundCmd.detailDescription || foundCmd.desc;
     const embed = new EmbedBuilder()
         .setColor(0x2b2d31)
         .setTitle(`Help for command: ${foundCmd.name}`)
         .setDescription(description);
+
+    if (foundCmd.detailFormat === "audio-filter") {
+        embed.addFields(
+            {
+                name: "Option definitions",
+                value: foundCmd.optionDefinitions.join("\n"),
+                inline: false,
+            },
+            {
+                name: "Session permissions",
+                value: foundCmd.sessionPermission,
+                inline: false,
+            },
+            {
+                name: "Usage",
+                value: `\`\`\`${prefix}${foundCmd.usage}\`\`\``,
+                inline: false,
+            },
+            {
+                name: "Option",
+                value: `\`\`\`\n${foundCmd.options.join("\n")}\n\`\`\``,
+                inline: false,
+            },
+            {
+                name: "Examples",
+                value: `\`\`\`\n${foundCmd.examples.join("\n")}\n\`\`\``,
+                inline: false,
+            },
+            {
+                name: "Aliases",
+                value: foundCmd.aliases
+                    .map((alias) => `\`${prefix}${alias}\``)
+                    .join(", "),
+                inline: false,
+            }
+        );
+        return { embed, components: [] };
+    }
+
+    if (foundCmd.detailFormat === "permission") {
+        if (foundCmd.includePermissions) {
+            const permissions = Object.values(AVAILABLE_PERMISSIONS)
+                .map(({ name, description: permissionDescription }) =>
+                    `\`${name}\` - ${permissionDescription}`
+                )
+                .join("\n");
+            embed.addFields({
+                name: "Available permissions",
+                value: permissions || "No available permissions",
+                inline: false,
+            });
+        }
+        embed.addFields({
+            name: "Option definitions",
+            value: foundCmd.optionDefinitions.join("\n"),
+            inline: false,
+        });
+        embed.addFields({
+            name: "Usage",
+            value: `\`\`\`${prefix}${foundCmd.usage}\`\`\``,
+            inline: false,
+        });
+        embed.addFields({
+            name: "Options",
+            value: `\`\`\`\n${foundCmd.options.join("\n")}\n\`\`\``,
+            inline: false,
+        });
+        if (foundCmd.examples?.length) {
+            embed.addFields({
+                name: "Examples",
+                value: `\`\`\`\n${foundCmd.examples.join("\n")}\n\`\`\``,
+                inline: false,
+            });
+        }
+        if (foundCmd.aliases?.length) {
+            embed.addFields({
+                name: "Aliases",
+                value: formatAliasesBlock(foundCmd.aliases),
+                inline: false,
+            });
+        }
+        return { embed, components: [] };
+    }
 
     if (foundCmd.detailFormat === "command") {
         if (foundCmd.usage) {
@@ -1495,6 +1785,14 @@ module.exports = {
         const currentPrefix = getPrefix(guildId);
         const rawArg = (interaction.args?.join(" ") || interaction.options?.getString("query") || "").toLowerCase().trim();
 
+        if (rawArg === "permission") {
+            return interaction.reply({
+                embeds: [buildPermissionHelpSearchEmbed()],
+                components: buildPermissionHelpSearchComponents(),
+                fetchReply: true,
+            });
+        }
+
         // 1. Direct page number: e!help 2 / e!help 10
         if (/^(?:[1-9]|1[0-5])$/.test(rawArg)) {
             const pageNum = parseInt(rawArg, 10);
@@ -1575,6 +1873,25 @@ module.exports = {
         const messageId = interaction.message?.id;
         const session = helpSessions.get(messageId) || { page: 1, userId: interaction.user.id };
         const currentPrefix = getPrefix(interaction.guild?.id);
+
+        if (
+            interaction.isStringSelectMenu() &&
+            interaction.customId === "help_permission_search_select"
+        ) {
+            const selection = Number(interaction.values[0]);
+            const selectedCommand =
+                PERMISSION_HELP_SEARCH_ENTRIES[selection - 1]?.name;
+            if (!selectedCommand) {
+                throw new Error(
+                    `Invalid permission help selection: ${interaction.values[0]}`
+                );
+            }
+            const { embed } = buildCommandDetailEmbed(
+                selectedCommand,
+                currentPrefix
+            );
+            return interaction.reply({ embeds: [embed] });
+        }
 
         // 1. Dropdown command selection
         if (interaction.isStringSelectMenu() && interaction.customId === "help_command_select") {

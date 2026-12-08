@@ -4,6 +4,8 @@ const {
     ButtonStyle,
     EmbedBuilder,
     MessageFlags,
+    StringSelectMenuBuilder,
+    StringSelectMenuOptionBuilder,
 } = require("discord.js");
 const { DEFAULT_PREFIX, getPrefix } = require("./prefixStore");
 
@@ -139,6 +141,69 @@ function createUsageHelpPayload(message, command, payload) {
 
     const helpCommand = require("../commands/help");
     const commandName = command.data?.name || "command";
+    if (commandName === "set") {
+        const prefix = getPrefix(message.guild?.id);
+        const messageContent = String(message.content || "").trim();
+        const invocation = messageContent
+            .slice(
+                messageContent.toLowerCase().startsWith(prefix.toLowerCase())
+                    ? prefix.length
+                    : 0
+            )
+            .trim()
+            .toLowerCase();
+        const relatedCommands = /^set\s+stage\s+announce(?:\s|$)/.test(
+            invocation
+        )
+            ? ["set stage announce template", "set stage announce"]
+            : /^set\s+voice\s+status\s+announce(?:\s|$)/.test(invocation)
+              ? [
+                    "set voice status announce template",
+                    "set voice status announce",
+                ]
+              : null;
+
+        if (relatedCommands) {
+            const helpItems = relatedCommands
+                .map((name) => helpCommand.getCommandHelpInfo(name))
+                .filter(Boolean);
+            if (helpItems.length === relatedCommands.length) {
+                const embed = new EmbedBuilder()
+                    .setColor(0x2b2d31)
+                    .setAuthor({
+                        name: "Help",
+                        iconURL: message.client.user.displayAvatarURL(),
+                    })
+                    .setDescription(
+                        helpItems
+                            .map(
+                                (item) =>
+                                    `**Usage:** ${prefix}${item.usage}\n**Description:** ${item.desc}`
+                            )
+                            .join("\n\n")
+                    );
+                const selectMenu = new StringSelectMenuBuilder()
+                    .setCustomId("help_command_select")
+                    .setPlaceholder("Help")
+                    .setMinValues(1)
+                    .setMaxValues(1)
+                    .addOptions(
+                        ...helpItems.map((item) =>
+                            new StringSelectMenuOptionBuilder()
+                                .setLabel(`Help for ${item.name}`.slice(0, 100))
+                                .setValue(item.name)
+                        )
+                    );
+                return {
+                    embeds: [embed],
+                    components: [
+                        new ActionRowBuilder().addComponents(selectMenu),
+                    ],
+                };
+            }
+        }
+    }
+
     let helpInfo = helpCommand.getCommandHelpInfo(commandName);
     const usageMatch = content.match(/\busage\b\s*:?\s*/i);
     const usageRemainder = content.slice(

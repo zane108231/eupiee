@@ -42,6 +42,7 @@ function safeArtworkUrl(track) {
 
 const SPOTIFY_EMOJI_NAME = "spotifyy";
 const YOUTUBE_EMOJI_NAME = "yt";
+const APPLE_MUSIC_EMOJI_NAME = "applemusic";
 const SPOTIFY_EMOJIS = {
     euphie_main: "1577304720496791685",
     euphie_1: "1577326588801061076",
@@ -55,6 +56,13 @@ const YOUTUBE_EMOJIS = {
     euphie_2: "1577636972585951322",
     euphie_3: "1577637025761202237",
     euphie_4: "1577637090370256979",
+};
+const APPLE_MUSIC_EMOJIS = {
+    euphie_main: "1579677761344372876",
+    euphie_1: "1579677532670664704",
+    euphie_2: "1579677871214170214",
+    euphie_3: "837244414531076106",
+    euphie_4: "1579677996577464411",
 };
 
 const BOT_USER_IDS = {
@@ -71,14 +79,25 @@ function getTrackSourceEmoji(client = null, player = null, track = null) {
     const info = track?.info || {};
     const sourceName = String(info.sourceName || "").toLowerCase();
     const trackUri = String(info.uri || "");
+    const appleMusicSource =
+        ["applemusic", "apple-music", "apple music"].includes(sourceName) ||
+        /^https?:\/\/(?:www\.)?music\.apple\.com\//i.test(trackUri);
     const youtubeSource =
         sourceName === "youtube" ||
         sourceName === "youtube music" ||
         /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?youtube\.com\/|^(?:https?:\/\/)?youtu\.be\//i.test(
             trackUri
         );
-    const emojiName = youtubeSource ? YOUTUBE_EMOJI_NAME : SPOTIFY_EMOJI_NAME;
-    const emojiIds = youtubeSource ? YOUTUBE_EMOJIS : SPOTIFY_EMOJIS;
+    const emojiName = appleMusicSource
+        ? APPLE_MUSIC_EMOJI_NAME
+        : youtubeSource
+          ? YOUTUBE_EMOJI_NAME
+          : SPOTIFY_EMOJI_NAME;
+    const emojiIds = appleMusicSource
+        ? APPLE_MUSIC_EMOJIS
+        : youtubeSource
+          ? YOUTUBE_EMOJIS
+          : SPOTIFY_EMOJIS;
 
     // Prefer the per-bot ID so every Euphie uses its own emoji.
     if (client?.botId && emojiIds[client.botId]) {
@@ -99,7 +118,12 @@ function getTrackSourceEmoji(client = null, player = null, track = null) {
         if (guildEmoji) return formatEmoji(emojiName, guildEmoji.id);
     }
 
-    if (!youtubeSource && client?.user?.id && BOT_USER_IDS[client.user.id]) {
+    if (
+        !youtubeSource &&
+        !appleMusicSource &&
+        client?.user?.id &&
+        BOT_USER_IDS[client.user.id]
+    ) {
         return formatEmoji(emojiName, BOT_USER_IDS[client.user.id]);
     }
 
@@ -114,6 +138,10 @@ function getTrackSourceEmoji(client = null, player = null, track = null) {
     }
 
     return formatEmoji(emojiName, emojiIds.euphie_main);
+}
+
+function getTrackSourceEmojiSeparator() {
+    return "\u00a0 ";
 }
 
 function getTrackSourceEmojiIconUrl(client = null, player = null, track = null) {
@@ -144,9 +172,10 @@ function createNowPlayingContainer(track, player, guildData, musicardBuffer, cli
         ? `**${escapedTitle}** **by** **${escapedArtist}**`
         : `**${escapedTitle}**`;
 
-    let messageContent = `${sourceEmoji} Started playing ${displayText}`;
+    const emojiSeparator = getTrackSourceEmojiSeparator(track);
+    let messageContent = `${sourceEmoji}${emojiSeparator}Started playing ${displayText}`;
     if (trackUrl) {
-        messageContent = `${sourceEmoji} Started playing [${displayText}](${trackUrl})`;
+        messageContent = `${sourceEmoji}${emojiSeparator}Started playing [${displayText}](${trackUrl})`;
     }
 
     container.addTextDisplayComponents(
@@ -319,6 +348,7 @@ function capitalize(str) {
 
 module.exports = {
     getTrackSourceEmoji,
+    getTrackSourceEmojiSeparator,
     getTrackSourceEmojiIconUrl,
     createNowPlayingContainer,
     createCouldNotPlayEmbed,

@@ -1,5 +1,6 @@
 const { getGuildData, deleteGuildData } = require("../utils/mongoGuildData");
 const { EmbedBuilder } = require("discord.js");
+const { getEffectiveSessionSettings } = require("../utils/sessionSettings");
 const { addSessionParticipant, removeSessionParticipant } = require("../utils/mongoStats");
 const coordinator = require("../utils/mongoCoordinator");
 const {
@@ -8,8 +9,67 @@ const {
 } = require("../utils/voiceMembers");
 const recentDisconnectNotices = new Set();
 
+async function clearVoiceStatusIfNoEuphieBots(
+    guild,
+    voiceChannelId,
+    departingBotUserId,
+    preferredClient
+) {
+    if (!guild || !voiceChannelId) return false;
+
+    const botClients = coordinator.getAllClients();
+    const channel = guild.channels.cache.get(voiceChannelId);
+    const anotherEuphieBotIsPresent = botClients.some((botClient) => {
+        const botUserId = botClient.user?.id;
+        if (!botUserId || botUserId === departingBotUserId) return false;
+
+        const botMembers = [
+            guild.members?.cache?.get(botUserId),
+            botClient.guilds?.cache?.get(guild.id)?.members?.cache?.get(botUserId),
+        ];
+        return (
+            botMembers.some(
+                (botMember) =>
+                    botMember?.voice?.channelId === voiceChannelId
+            ) || Boolean(channel?.members?.has(botUserId))
+        );
+    });
+    if (anotherEuphieBotIsPresent) return false;
+
+    const clients = Array.from(new Set([preferredClient, ...botClients])).filter(
+        (botClient) =>
+            botClient?.rest?.put &&
+            (botClient === preferredClient ||
+                botClient.guilds?.cache?.has(guild.id))
+    );
+    if (clients.length === 0) {
+        console.warn(
+            `[euphire] No available Euphie client could clear voice status for channel ${voiceChannelId}.`
+        );
+        return false;
+    }
+
+    for (const botClient of clients) {
+        try {
+            await botClient.rest.put(
+                `/channels/${voiceChannelId}/voice-status`,
+                { body: { status: "" } }
+            );
+            return true;
+        } catch (error) {
+            console.warn(
+                `[euphire] Could not clear voice status for ${voiceChannelId} using bot ${botClient.botId || "unknown"}:`,
+                error.message
+            );
+        }
+    }
+
+    return false;
+}
+
 module.exports = {
     name: "voiceStateUpdate",
+    clearVoiceStatusIfNoEuphieBots,
     async execute(client, oldState, newState) {
         // Track shared listening: user joins/leaves voice channel while music is playing
         const member = newState.member || oldState.member;
@@ -257,6 +317,12 @@ module.exports = {
                     delete player._stoppingPlayer;
                 }
             }
+            await clearVoiceStatusIfNoEuphieBots(
+                oldState.guild,
+                oldState.channelId,
+                oldState.id,
+                targetClient
+            );
             if (!coordinator.botSessions.get(disconnectedBotId)?.size) {
                 coordinator.markBotAvailable(disconnectedBotId);
             }
@@ -273,6 +339,12 @@ module.exports = {
         ) {
             console.log(`[euphire] Bot ${disconnectedBotId} moved from VC ${oldState.channelId} to ${newState.channelId}`);
             const targetClient = coordinator.getClient(disconnectedBotId) || client;
+            await clearVoiceStatusIfNoEuphieBots(
+                oldState.guild,
+                oldState.channelId,
+                oldState.id,
+                targetClient
+            );
             const player = targetClient.riffy?.players?.get(oldState.guild.id);
             const targetOwner = coordinator.getSessionOwner(newState.channelId);
             const occupiedByOtherBot = coordinator.getAllClients().some(
@@ -352,6 +424,20 @@ module.exports = {
                     ]);
                 }
                 const guildData = getGuildData(oldState.guild.id);
+                const voiceStatusSettings = getEffectiveSessionSettings(
+                    guildData,
+                    coordinator.getSessionDJ(newState.channelId),
+                    newState.channelId
+                );
+                const { updateVoiceStatus } = require("../handlers/playerHandler");
+                if (voiceStatusSettings.voiceStatusAnnounce) {
+                    await updateVoiceStatus(
+                        targetClient,
+                        player,
+                        player.playing ? player.current : null,
+                        voiceStatusSettings
+                    );
+                }
                 const {
                     clearPlayerIdleTimeout,
                     setPlayerIdleTimeout,

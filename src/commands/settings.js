@@ -11,14 +11,18 @@ const {
 const { isServerAdmin } = require("../utils/permissions");
 const coordinator = require("../utils/mongoCoordinator");
 
-function parseScope(args) {
+function parseScope(args, defaultScope) {
     const option = args.find((arg) =>
         ["--server", "--session", "--self"].includes(arg.toLowerCase())
     );
     return {
-        scope: option ? option.slice(2).toLowerCase() : "server",
+        scope: option ? option.slice(2).toLowerCase() : defaultScope,
         args: args.filter((arg) => arg !== option),
     };
+}
+
+function getDefaultScope(interaction) {
+    return interaction.member?.voice?.channel?.id ? "session" : "self";
 }
 
 function formatSetting(value) {
@@ -55,7 +59,7 @@ module.exports = {
 
     async execute(interaction) {
         const args = interaction.args || [];
-        const { scope, args: remaining } = parseScope(args);
+        const { scope, args: remaining } = parseScope(args, getDefaultScope(interaction));
         const action =
             (interaction.options?.getString?.("action") || remaining[0] || "")
                 .toLowerCase();
@@ -79,7 +83,8 @@ module.exports = {
                 : null;
             if (
                 !voiceChannelId ||
-                (ownerId !== interaction.user.id &&
+                (ownerId &&
+                    ownerId !== interaction.user.id &&
                     !isServerAdmin(interaction.member))
             ) {
                 return interaction.reply({

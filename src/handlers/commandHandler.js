@@ -76,6 +76,7 @@ const MUSIC_COMMANDS = new Set([
     "artist-info", "searchlyrics", "save", "next-up", "upcoming",
     "requested", "recently-played", "queue-info", "session-statistics",
     "session-information", "resume-session", "transfer-ownership",
+    "8d", "bassboost",
     "rebind", "claim-ownership", "guess-the-song", "leaderboard-games",
     "games"
 ]);

@@ -4,7 +4,6 @@ const {
 } = require("discord.js");
 const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
 const coordinator = require("../utils/mongoCoordinator");
-const { isServerAdmin } = require("../utils/permissions");
 
 function getPlayer(interaction, client) {
     const voiceChannelId = interaction.member?.voice?.channel?.id;
@@ -107,8 +106,7 @@ module.exports = {
                 if (
                     ownerId &&
                     ownerId !== interaction.user.id &&
-                    ownerPresent &&
-                    !isServerAdmin(interaction.member)
+                    ownerPresent
                 ) {
                     return interaction.reply({
                         content: "The current session owner is still in the voice channel.",

@@ -29,18 +29,32 @@ function clearResumeTimeout(player) {
     player._resumeTimeout = null;
 }
 
-async function cancelPendingResumePlayer(client, player, snapshot) {
-    if (player._resumeCancellationInProgress) {
-        return { alreadyCancelling: true, errors: [] };
+function cancelPendingResume(player) {
+    if (
+        !player?._resumeTimeout &&
+        !player?._pendingResumeSnapshot &&
+        !player?._restoringSession
+    ) {
+        return false;
     }
 
-    player._resumeCancellationInProgress = true;
     player._cancelPendingResume = true;
     clearResumeTimeout(player);
     clearTimeout(player._sessionPersistTimeout);
     player._sessionPersistTimeout = null;
     delete player._pendingResumeSnapshot;
     player._restoringSession = false;
+    return true;
+}
+
+async function cancelPendingResumePlayer(client, player, snapshot) {
+    if (player._resumeCancellationInProgress) {
+        return { alreadyCancelling: true, errors: [] };
+    }
+
+    player._resumeCancellationInProgress = true;
+    cancelPendingResume(player);
+    player._cancelPendingResume = true;
     player._stoppingPlayer = true;
 
     const errors = [];
@@ -134,7 +148,12 @@ function scheduleResumeTimeout(client, player, snapshot) {
     const timeout = setTimeout(async () => {
         if (player._resumeTimeout !== timeout) return;
         player._resumeTimeout = null;
-        if (player._cancelPendingResume) return;
+        if (
+            player._cancelPendingResume ||
+            client.riffy?.players?.get(snapshot.guildId) !== player
+        ) {
+            return;
+        }
 
         const pendingSnapshot = player._pendingResumeSnapshot;
         if (!pendingSnapshot) return;
@@ -156,7 +175,8 @@ function scheduleResumeTimeout(client, player, snapshot) {
         }
         if (
             player._cancelPendingResume ||
-            player._pendingResumeSnapshot !== pendingSnapshot
+            player._pendingResumeSnapshot !== pendingSnapshot ||
+            client.riffy?.players?.get(snapshot.guildId) !== player
         ) {
             return;
         }
@@ -164,7 +184,8 @@ function scheduleResumeTimeout(client, player, snapshot) {
         await sendResumeExpiredNotice(client, pendingSnapshot);
         if (
             player._cancelPendingResume ||
-            player._pendingResumeSnapshot !== pendingSnapshot
+            player._pendingResumeSnapshot !== pendingSnapshot ||
+            client.riffy?.players?.get(snapshot.guildId) !== player
         ) {
             return;
         }
@@ -181,6 +202,12 @@ function scheduleResumeTimeout(client, player, snapshot) {
                 `[euphire] Could not destroy expired resume player for guild ${snapshot.guildId}:`,
                 error.message
             );
+        }
+        const currentPlayer = client.riffy?.players?.get(snapshot.guildId);
+        if (currentPlayer && currentPlayer !== player) {
+            delete player._stoppingPlayer;
+            delete player._pendingResumeSnapshot;
+            return;
         }
         if (voiceChannelId) {
             try {
@@ -1018,6 +1045,7 @@ async function resumeGuildSession(guildId, userId, voiceChannelId = null) {
 }
 
 module.exports = {
+    cancelPendingResume,
     cancelAllSavedResumeSessions,
     checkpointAllClients,
     installPlayerPersistence,

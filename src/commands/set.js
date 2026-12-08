@@ -4,6 +4,7 @@ const { isServerAdmin } = require("../utils/permissions");
 const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
 const {
     DEFAULT_SESSION_SETTINGS,
+    getEffectiveSessionSettings,
     getSettingsByScope,
 } = require("../utils/sessionSettings");
 const coordinator = require("../utils/mongoCoordinator");
@@ -81,6 +82,7 @@ const SETTING_ALIASES = new Map([
     ["stageannouncetemplate set", "stage announce template"],
     ["toggle voice status announce", "voice status announce"],
     ["voice status announce toggle", "voice status announce"],
+    ["voice status", "voice status announce"],
     ["toggle voicestatusannounce", "voice status announce"],
     ["voicestatusannounce toggle", "voice status announce"],
     ["voice status announce set", "voice status announce"],
@@ -192,15 +194,8 @@ function parseScope(args, defaultScope = "server") {
 }
 
 function getDefaultScope(interaction) {
-    if (isServerAdmin(interaction.member)) return "server";
-
     const voiceChannelId = interaction.member?.voice?.channel?.id;
-    if (
-        voiceChannelId &&
-        coordinator.getSessionDJ(voiceChannelId) === interaction.user.id
-    ) {
-        return "session";
-    }
+    if (voiceChannelId) return "session";
     return "self";
 }
 
@@ -212,7 +207,11 @@ async function canChangeScope(interaction, scope) {
     const voiceChannelId = interaction.member?.voice?.channel?.id;
     if (!voiceChannelId) return false;
     const ownerId = coordinator.getSessionDJ(voiceChannelId);
-    return ownerId === interaction.user.id || isServerAdmin(interaction.member);
+    return (
+        !ownerId ||
+        ownerId === interaction.user.id ||
+        isServerAdmin(interaction.member)
+    );
 }
 
 function replyToSetting(interaction, key, content, color) {
@@ -225,6 +224,18 @@ function replyToSetting(interaction, key, content, color) {
             new EmbedBuilder()
                 .setColor(color)
                 .setDescription(content),
+        ],
+    });
+}
+
+function replyInvalidBoolean(interaction) {
+    return interaction.reply({
+        embeds: [
+            new EmbedBuilder()
+                .setColor(0xed4245)
+                .setDescription(
+                    "Invalid boolean value, please give one of the following values `on`, `off`, `enable`, `disable`, `true` or `false`"
+                ),
         ],
     });
 }
@@ -290,6 +301,17 @@ module.exports = {
             const defaultValue = DEFAULT_SESSION_SETTINGS[key];
             const parsed = parseSettingValue(type, rawValue, defaultValue, key);
             if (!parsed) {
+                if (type === "boolean") {
+                    return replyInvalidBoolean(interaction);
+                }
+                if (
+                    key === "stageAnnounceTemplate" ||
+                    key === "voiceStatusAnnounceTemplate"
+                ) {
+                    return interaction.reply({
+                        content: `Usage: set ${phrase} <template>`,
+                    });
+                }
                 return replyToSetting(
                     interaction,
                     key,
@@ -314,12 +336,41 @@ module.exports = {
                 settings[key] = parsed.value;
             }
             await saveGuildData(interaction.guild?.id, guildData);
+            if (
+                ANNOUNCEMENT_SETTING_KEYS.has(key) &&
+                voiceChannelId
+            ) {
+                for (const activeClient of coordinator.getAllClients()) {
+                    const player = activeClient.riffy?.players?.get(
+                        interaction.guild?.id
+                    );
+                    if (player?.voiceChannel !== voiceChannelId) continue;
+
+                    await require("../handlers/playerHandler").updateVoiceStatus(
+                        activeClient,
+                        player,
+                        player.playing ? player.current : null,
+                        getEffectiveSessionSettings(
+                            guildData,
+                            coordinator.getSessionDJ(voiceChannelId),
+                            voiceChannelId
+                        )
+                    );
+                    break;
+                }
+            }
+            const successMessage =
+                key === "voiceStatusAnnounce" &&
+                parsed.value === true &&
+                !parsed.isDefault
+                    ? "I will now update the voice channel status to the title of the currently playing track"
+                    : parsed.isDefault
+                      ? `Reset \`${phrase}\` to its default value for ${scope}.`
+                      : `Updated \`${phrase}\` for ${scope}.`;
             return replyToSetting(
                 interaction,
                 key,
-                parsed.isDefault
-                    ? `Reset \`${phrase}\` to its default value for ${scope}.`
-                    : `Updated \`${phrase}\` for ${scope}.`,
+                successMessage,
                 0x00ff00
             );
         }

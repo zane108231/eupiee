@@ -5,7 +5,6 @@ const { getEffectiveSessionSettings } = require("../utils/sessionSettings");
 const {
     canUseMusicAction,
     isDj,
-    isServerAdmin,
     canControlMusic,
     createNoBotInVoiceEmbed,
     VOICE_CHANNEL_DENIAL,
@@ -138,13 +137,10 @@ module.exports = {
         const vc = interaction.member.voice?.channel;
         const humans = vc?.members ? vc.members.filter((m) => !m.user?.bot) : null;
         const totalHumans = humans ? humans.size : 1;
-        const isAlone = totalHumans <= 1;
 
         const canSkipImmediate =
             !interaction.forceVoteSkip &&
-            (isServerAdmin(interaction.member) ||
-                isDj(interaction.member, player, guildData) ||
-                isAlone ||
+            (isDj(interaction.member, player, guildData) ||
                 (await canUseMusicAction(interaction.member, player, "skip")));
 
         if (canSkipImmediate) {

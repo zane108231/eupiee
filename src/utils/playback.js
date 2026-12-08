@@ -21,7 +21,36 @@ function sleep(ms) {
 }
 
 function isActivelyPlaying(player) {
-    return Boolean(player && player.current && (player.playing || player.paused));
+    return Boolean(
+        player &&
+            (player._euphireActiveTrack ||
+                (player.current && (player.playing || player.paused)))
+    );
+}
+
+function getTrackIdentity(track) {
+    return (
+        track?.info?.identifier ||
+        track?.info?.uri ||
+        track?.track ||
+        null
+    );
+}
+
+function markPlayerTrackStarted(player, track) {
+    if (!player) return;
+    // Keep an active marker while Riffy settles track state between events.
+    player._euphireActiveTrack = getTrackIdentity(track) || true;
+}
+
+function markPlayerTrackEnded(player, track) {
+    if (!player?._euphireActiveTrack) return;
+
+    const activeTrack = player._euphireActiveTrack;
+    const endedTrack = getTrackIdentity(track);
+    if (activeTrack === true || !endedTrack || activeTrack === endedTrack) {
+        delete player._euphireActiveTrack;
+    }
 }
 
 function isDuplicateTrack(player, track) {
@@ -41,6 +70,7 @@ function markPlayerIdle(player) {
     if (!player) return;
     player.playing = false;
     player.paused = false;
+    delete player._euphireActiveTrack;
 }
 
 function markIntentionalDisconnect(player) {
@@ -324,20 +354,34 @@ async function startIfIdle(player) {
     if (!player) return player;
     if (player._pendingResumeSnapshot) return player;
     clearPlayerIdleTimeout(player, null, true);
-    if (player.playing || player.paused) return player;
+    if (player._pendingPlaybackStart) {
+        await player._pendingPlaybackStart;
+        return player;
+    }
+    if (isActivelyPlaying(player)) return player;
     if (!player.queue.length) return player;
 
-    try {
-        const result = player.play();
-        if (result && typeof result.catch === "function") {
-            await result.catch((err) => {
-                if (err?.message?.includes("Queue is empty")) return;
-                console.error("[euphire] Failed to start playback:", err.message);
-            });
+    const startPromise = (async () => {
+        try {
+            const result = player.play();
+            if (result && typeof result.catch === "function") {
+                await result.catch((err) => {
+                    if (err?.message?.includes("Queue is empty")) return;
+                    console.error("[euphire] Failed to start playback:", err.message);
+                });
+            }
+        } catch (err) {
+            if (err?.message?.includes("Queue is empty")) return;
+            console.error("[euphire] Failed to start playback:", err.message);
         }
-    } catch (err) {
-        if (err?.message?.includes("Queue is empty")) return player;
-        console.error("[euphire] Failed to start playback:", err.message);
+    })();
+    player._pendingPlaybackStart = startPromise;
+    try {
+        await startPromise;
+    } finally {
+        if (player._pendingPlaybackStart === startPromise) {
+            delete player._pendingPlaybackStart;
+        }
     }
 
     return player;
@@ -677,6 +721,8 @@ module.exports = {
     isDuplicateTrack,
     startIfIdle,
     markPlayerIdle,
+    markPlayerTrackStarted,
+    markPlayerTrackEnded,
     markIntentionalDisconnect,
     consumeIntentionalDisconnect,
     ensurePlayer,

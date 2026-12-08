@@ -6,6 +6,10 @@ const {
     getSpotifyPlaylistId,
     getSpotifyPlaylistPageTracks,
 } = require("./spotifyPlaylistSearch");
+const {
+    getAppleMusicPlaylistId,
+    getAppleMusicPlaylist,
+} = require("./appleMusicPlaylist");
 
 async function resolvePlaylistSelection(
     client,
@@ -13,7 +17,14 @@ async function resolvePlaylistSelection(
     query,
     playbackOptions = {}
 ) {
-    const result = await client.riffy.resolve({
+    const appleMusicPlaylist = getAppleMusicPlaylistId(query)
+        ? await getAppleMusicPlaylist(
+              client.riffy,
+              interaction.user,
+              query.trim()
+          )
+        : null;
+    const result = appleMusicPlaylist || await client.riffy.resolve({
         query: query.trim(),
         source: "spsearch",
         requester: interaction.user,
@@ -26,15 +37,23 @@ async function resolvePlaylistSelection(
             .filter((track) => track?.info?.uri)
             .map((track) => ({
                 uri: track.info.uri,
-                title: track.info.title || "Unknown track",
-                author: track.info.author || "Unknown artist",
+                sourceName: track.info.sourceName || null,
+                title:
+                    track.info.spotifyTitle ||
+                    track.info.title ||
+                    "Unknown track",
+                author:
+                    track.info.spotifyArtist ||
+                    track.info.author ||
+                    "Unknown artist",
             }))
         : [];
     let options = playbackOptions;
     if (
         Number(playbackOptions.page) > 1 &&
         tracks.length < Number(playbackOptions.page) * 100 &&
-        getSpotifyPlaylistId(query)
+        getSpotifyPlaylistId(query) &&
+        !appleMusicPlaylist
     ) {
         const pageTracks = await getSpotifyPlaylistPageTracks(
             client.riffy,
@@ -44,6 +63,7 @@ async function resolvePlaylistSelection(
         );
         tracks = pageTracks.map((track) => ({
             uri: track.info.uri,
+            sourceName: track.info.sourceName || null,
             title: track.info.spotifyTitle || track.info.title,
             author: track.info.spotifyArtist || track.info.author,
         }));
@@ -86,6 +106,7 @@ async function createPlaylistSelection(client, interaction, query, playbackOptio
         name: selection.name,
         tracks: prepared.tracks.slice(0, 25).map((track) => ({
             uri: track.uri,
+            sourceName: track.sourceName || null,
             title: track.title,
             author: track.author,
         })),
@@ -139,8 +160,16 @@ async function handlePlaylistSelection(interaction, client) {
     }
 
     await getDB().collection("playlistSelections").deleteOne({ token });
-    interaction.queryOverride = selectedTrack.uri;
-    interaction.playbackOptions = selection.playbackOptions || {};
+    const isAppleMusicTrack = ["applemusic", "apple-music"].includes(
+        String(selectedTrack.sourceName || "").toLowerCase()
+    );
+    interaction.queryOverride = isAppleMusicTrack
+        ? `${selectedTrack.title} ${selectedTrack.author}`
+        : selectedTrack.uri;
+    interaction.playbackOptions = {
+        ...(selection.playbackOptions || {}),
+        ...(isAppleMusicTrack ? { "search-type": "spotify" } : {}),
+    };
     try {
         const result = await require("../commands/play").execute(interaction, client);
         if (interaction.playbackQueryQueued) {
