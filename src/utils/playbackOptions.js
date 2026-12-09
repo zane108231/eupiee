@@ -28,7 +28,7 @@ const OPTION_DESCRIPTIONS = {
     sort: "Sort tracks by title, author, or length",
     start: "Start tracks at this time",
     end: "End tracks at this time",
-    page: "Select a playlist page",
+    page: "Select a playlist page (100 tracks per page)",
     shuffle: "Shuffle tracks before queueing",
     reverse: "Reverse tracks before queueing",
     insert: "Insert tracks after the currently playing track",

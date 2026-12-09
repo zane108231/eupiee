@@ -857,12 +857,15 @@ const REFERENCE_COMMAND_DETAILS = {
     },
     play: {
         desc: "Queue a track or playlist from a search term or url",
+        detailDescription:
+            "Spotify playlists are queued in chunks of up to 100 tracks. Use `--page` to choose another chunk.",
         usage: "play search term | url",
         options: ["sort", "start", "end", "page", "shuffle", "reverse", "insert", "now", "search", "remove", "single", "select", "search-type"],
         examples: [
             "play see you again",
             "play see you again --insert",
             "play https://open.spotify.com/track/2JzZzZUQj3Qff7wapcbKjc",
+            "play https://open.spotify.com/playlist/<id> --page 2",
             "play https://music.apple.com/us/playlist/buzzworthy/pl.b879b0aae78e4752bcc82247977a9f3d",
         ],
         aliases: ["p"],

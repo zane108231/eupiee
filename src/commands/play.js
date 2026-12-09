@@ -33,7 +33,10 @@ const {
 const config = require("../../config");
 const {
     getSpotifyPlaylistMetadata,
+    getSpotifyPlaylistId,
+    getSpotifyPlaylistPage,
     getSpotifyPlaylistPageTracks,
+    SPOTIFY_PLAYLIST_PAGE_SIZE,
 } = require("../utils/spotifyPlaylistSearch");
 const {
     getAppleMusicPlaylistId,
@@ -333,6 +336,13 @@ function buildAddedPlaylistEmbed(
             inline: true,
         });
     }
+    if (playlist?.chunkPageCount > 1) {
+        embed.addFields({
+            name: "Queued chunk",
+            value: `Page ${playlist.chunkPage} of ${playlist.chunkPageCount} (${SPOTIFY_PLAYLIST_PAGE_SIZE} tracks max per page)`,
+            inline: true,
+        });
+    }
     if (artwork && /^https?:\/\//i.test(artwork)) {
         embed.setThumbnail(artwork);
     }
@@ -552,6 +562,10 @@ module.exports = {
         const trimmedQuery = query.trim();
         const isSpotifyUrl =
             /^https?:\/\/(?:www\.)?open\.spotify\.com\//i.test(trimmedQuery);
+        const isSpotifyPlaylistUrl = Boolean(
+            getSpotifyPlaylistId(trimmedQuery)
+        );
+        const requestedPlaylistPage = Number(playbackOptions.page) || 1;
         const isAppleMusicPlaylist = Boolean(
             getAppleMusicPlaylistId(trimmedQuery)
         );
@@ -565,19 +579,57 @@ module.exports = {
         const attemptedSearches = buildIdentifiers(trimmedQuery, searchSource);
 
         try {
+            let spotifyPlaylistPage = null;
+            let spotifyPlaylistPageError = null;
+            if (isSpotifyPlaylistUrl && !playbackOptions.select) {
+                try {
+                    spotifyPlaylistPage = await getSpotifyPlaylistPage(
+                        client.riffy,
+                        interaction.user,
+                        trimmedQuery,
+                        requestedPlaylistPage
+                    );
+                } catch (error) {
+                    spotifyPlaylistPageError = error;
+                    console.warn(
+                        `[euphire] Could not load Spotify playlist page ${requestedPlaylistPage}; falling back to Lavalink resolution:`,
+                        error.message
+                    );
+                }
+            }
+
             const result = isAppleMusicPlaylist
                 ? await getAppleMusicPlaylist(
                       client.riffy,
                       interaction.user,
                       trimmedQuery
                   )
-                : await client.riffy.resolve({
-                      query: trimmedQuery,
-                      source: searchSource,
-                      requester: interaction.user,
-                  });
+                : spotifyPlaylistPage
+                  ? {
+                        loadType: "playlist",
+                        tracks: spotifyPlaylistPage.tracks,
+                        playlistInfo: spotifyPlaylistPage.playlistInfo,
+                    }
+                  : await client.riffy.resolve({
+                        query: trimmedQuery,
+                        source: searchSource,
+                        requester: interaction.user,
+                    });
 
             const { loadType, tracks, playlistInfo, exception } = result;
+            if (
+                isSpotifyPlaylistUrl &&
+                spotifyPlaylistPageError &&
+                ![
+                    "playlist",
+                    "playlist_loaded",
+                    "PLAYLIST_LOADED",
+                ].includes(loadType)
+            ) {
+                return interaction.editReply({
+                    content: `Could not load Spotify playlist page ${requestedPlaylistPage}: ${spotifyPlaylistPageError.message}`,
+                });
+            }
 
             // Handle all Lavalink v3 + v4 loadType variants
             if (
@@ -619,11 +671,12 @@ module.exports = {
 
                 let playlistTracks = tracks || [];
                 let playlistOptions = playbackOptions;
-                const requestedPage = Number(playbackOptions.page);
+                const requestedPage = requestedPlaylistPage;
                 if (
                     requestedPage > 1 &&
-                    isSpotifyUrl &&
-                    playlistTracks.length < requestedPage * 100
+                    isSpotifyPlaylistUrl &&
+                    !spotifyPlaylistPage &&
+                    playlistTracks.length < requestedPage * SPOTIFY_PLAYLIST_PAGE_SIZE
                 ) {
                     try {
                         playlistTracks = await getSpotifyPlaylistPageTracks(
@@ -639,6 +692,16 @@ module.exports = {
                             content: `Could not load Spotify playlist page ${requestedPage}: ${error.message}`,
                         });
                     }
+                } else if (isSpotifyPlaylistUrl) {
+                    playlistTracks = spotifyPlaylistPage
+                        ? spotifyPlaylistPage.tracks
+                        : playlistTracks.slice(
+                              (requestedPage - 1) *
+                                  SPOTIFY_PLAYLIST_PAGE_SIZE,
+                              requestedPage * SPOTIFY_PLAYLIST_PAGE_SIZE
+                          );
+                    playlistOptions = { ...playbackOptions };
+                    delete playlistOptions.page;
                 }
                 const preparedPlaylist = preparePlaybackTracks(
                     playlistTracks,
@@ -770,9 +833,22 @@ module.exports = {
                             : null),
                     trackCount:
                         selectedPlaylist?.trackCount ||
+                        playlistInfo?.trackCount ||
+                        Number(playlistInfo?.tracks?.total) ||
                         spotifyPlaylistMetadata?.trackCount ||
                         tracks.length,
                 };
+                playlistCardData.trackCount = Number(playlistCardData.trackCount);
+                if (
+                    isSpotifyPlaylistUrl &&
+                    playlistCardData.trackCount > SPOTIFY_PLAYLIST_PAGE_SIZE
+                ) {
+                    playlistCardData.chunkPage = requestedPage;
+                    playlistCardData.chunkPageCount = Math.ceil(
+                        playlistCardData.trackCount /
+                            SPOTIFY_PLAYLIST_PAGE_SIZE
+                    );
+                }
                 const initialEmbed = buildAddedPlaylistEmbed(
                     client,
                     playlistCardData,
@@ -836,11 +912,13 @@ module.exports = {
                                     wasIdle
                                 ),
                                 trackCount: playlistCardData.trackCount,
-                                unavailableTrackCount: Math.max(
-                                    failedTrackCount,
-                                    playlistCardData.trackCount -
-                                        addedTracks.length
-                                ),
+                                unavailableTrackCount: isSpotifyPlaylistUrl
+                                    ? failedTrackCount
+                                    : Math.max(
+                                          failedTrackCount,
+                                          playlistCardData.trackCount -
+                                              addedTracks.length
+                                      ),
                             }
                         );
                         await updatePublicEmbed(
@@ -866,11 +944,13 @@ module.exports = {
                                     wasIdle
                                 ),
                                 trackCount: playlistCardData.trackCount,
-                                unavailableTrackCount: Math.max(
-                                    failedTrackCount,
-                                    playlistCardData.trackCount -
-                                        addedTracks.length
-                                ),
+                                unavailableTrackCount: isSpotifyPlaylistUrl
+                                    ? failedTrackCount
+                                    : Math.max(
+                                          failedTrackCount,
+                                          playlistCardData.trackCount -
+                                              addedTracks.length
+                                      ),
                             }
                         );
                         await updatePublicEmbed(
