@@ -8,6 +8,22 @@ const {
     isCommandDisabled,
 } = require("../utils/serverSettings");
 const { isServerAdmin } = require("../utils/permissions");
+const { embedifyPayload } = require("../utils/components");
+
+/**
+ * Route plain-text reply payloads through embed conversion so every
+ * command response renders as an embed. Payloads that already contain
+ * embeds, polls, or intentional pings pass through unchanged.
+ */
+function wrapReplyPayloads(interaction) {
+    for (const name of ["reply", "editReply", "followUp", "update"]) {
+        const original = interaction[name];
+        if (typeof original !== "function") continue;
+        interaction[name] = function (payload, ...rest) {
+            return original.call(this, embedifyPayload(payload), ...rest);
+        };
+    }
+}
 
 /**
  * Music commands that require session routing
@@ -39,6 +55,7 @@ function isMusicCommand(commandName) {
 module.exports = {
     name: "interactionCreate",
     async execute(client, interaction) {
+        wrapReplyPayloads(interaction);
         if (
             interaction.isModalSubmit() &&
             interaction.customId?.startsWith("clearglobalstats:modal:")

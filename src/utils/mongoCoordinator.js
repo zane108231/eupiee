@@ -20,6 +20,7 @@ class MongoCoordinator {
         this.sessionGuilds = new Map(); // voiceChannelId -> guildId
         this.botSessions = new Map(); // botId -> Set<voiceChannelId>
         this.botStatus = new Map(); // botId -> status
+        this.sessionFlags = new Map(); // voiceChannelId -> Map<flag, value>
         this.developerTestBotSelections = new Map(); // guildId:userId -> botId
     }
 
@@ -89,6 +90,12 @@ class MongoCoordinator {
             }
             if (session.channelId) {
                 this.sessionChannels.set(session.voiceChannelId, String(session.channelId));
+            }
+            if (session.flags && typeof session.flags === "object") {
+                this.sessionFlags.set(
+                    session.voiceChannelId,
+                    new Map(Object.entries(session.flags))
+                );
             }
             
             if (!this.botSessions.has(session.botId)) {
@@ -313,6 +320,7 @@ class MongoCoordinator {
             oldVoiceChannelId,
             newVoiceChannelId
         );
+        this._moveSessionFlags(oldVoiceChannelId, newVoiceChannelId);
         return true;
     }
 
@@ -388,6 +396,71 @@ class MongoCoordinator {
     getSessionDJ(voiceChannelId) {
         if (!voiceChannelId) return null;
         return this.sessionDJs.get(voiceChannelId) || null;
+    }
+
+    /**
+     * Session-scoped flags (e.g. 24/7 mode). Stored per voice session and
+     * cleared when the session ends; persisted on the session document so
+     * they survive bot restarts mid-session.
+     */
+    setSessionFlag(voiceChannelId, flag, value) {
+        if (!voiceChannelId || !flag) return;
+        let flags = this.sessionFlags.get(voiceChannelId);
+        if (!flags) {
+            flags = new Map();
+            this.sessionFlags.set(voiceChannelId, flags);
+        }
+        flags.set(flag, value);
+        this._persistSessionFlags(voiceChannelId);
+    }
+
+    getSessionFlag(voiceChannelId, flag) {
+        if (!voiceChannelId || !flag) return null;
+        return this.sessionFlags.get(voiceChannelId)?.get(flag) ?? null;
+    }
+
+    clearSessionFlags(voiceChannelId) {
+        if (!voiceChannelId) return;
+        this.sessionFlags.delete(voiceChannelId);
+        if (isDBConnected()) {
+            getDB()
+                .collection("sessions")
+                .updateOne(
+                    { voiceChannelId },
+                    { $unset: { flags: "" } }
+                )
+                .catch(() => {});
+        }
+    }
+
+    _moveSessionFlags(oldVoiceChannelId, newVoiceChannelId) {
+        if (!oldVoiceChannelId || !newVoiceChannelId) return;
+        if (oldVoiceChannelId === newVoiceChannelId) return;
+        const flags = this.sessionFlags.get(oldVoiceChannelId);
+        this.sessionFlags.delete(oldVoiceChannelId);
+        this.sessionFlags.delete(newVoiceChannelId);
+        if (flags && flags.size) {
+            this.sessionFlags.set(newVoiceChannelId, flags);
+        }
+        this._persistSessionFlags(newVoiceChannelId);
+    }
+
+    _persistSessionFlags(voiceChannelId) {
+        if (!voiceChannelId || !isDBConnected()) return;
+        const flags = this.sessionFlags.get(voiceChannelId);
+        const update =
+            flags && flags.size
+                ? { $set: { flags: Object.fromEntries(flags) } }
+                : { $unset: { flags: "" } };
+        getDB()
+            .collection("sessions")
+            .updateOne({ voiceChannelId }, update)
+            .catch((error) => {
+                console.warn(
+                    `[euphire] Failed to persist session flags for VC ${voiceChannelId}:`,
+                    error.message
+                );
+            });
     }
 
     getUserSessionInGuild(userId, guildId, excludeVoiceChannelId = null) {
@@ -528,6 +601,7 @@ class MongoCoordinator {
         await this.saveSessionToDB(voiceChannelId, botId, guildId, userId);
         if (guildId && !hadExistingOwner) {
             this._clearVoiceChannelSessionPermissions(guildId, voiceChannelId);
+            this.clearSessionFlags(voiceChannelId);
         }
         this.updateStatusBoard(guildId);
 
@@ -568,6 +642,7 @@ class MongoCoordinator {
         // Delete from MongoDB
         await this.deleteSessionFromDB(voiceChannelId);
         this._clearVoiceChannelSessionPermissions(guildId, voiceChannelId);
+        this.sessionFlags.delete(voiceChannelId);
         this.updateStatusBoard(guildId);
 
         console.log(`[euphire] Released bot ${botId} from voice channel ${voiceChannelId}`);

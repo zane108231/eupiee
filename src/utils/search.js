@@ -679,6 +679,10 @@ function getSpotifyTrackUrl(track) {
 
 function getTrackAnnouncementUrl(track) {
     const info = track?.info || {};
+    if (info.preferSpotifyDisplay) {
+        const spotifyUrl = getSpotifyTrackUrl(track);
+        if (spotifyUrl) return spotifyUrl;
+    }
     const sourceName = String(info.sourceName || "").toLowerCase();
     const uri = String(info.uri || "");
     const isYoutubeSource =

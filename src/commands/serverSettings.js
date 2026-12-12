@@ -6,6 +6,10 @@ const { getGuildData, saveGuildData } = require("../utils/mongoGuildData");
 const { isServerAdmin } = require("../utils/permissions");
 const { getServerSettings } = require("../utils/serverSettings");
 const coordinator = require("../utils/mongoCoordinator");
+const {
+    noticePayload,
+    NOTICE_COLOR_ERROR,
+} = require("../utils/components");
 
 function getValue(interaction) {
     return (
@@ -29,9 +33,12 @@ function createCommand(name, description, aliases, execute) {
         aliases,
         async execute(interaction, client) {
             if (!interaction.guild) {
-                return interaction.reply({
-                    content: "This command can only be used in a server.",
-                });
+                return interaction.reply(
+                    noticePayload(
+                        "This command can only be used in a server.",
+                        NOTICE_COLOR_ERROR
+                    )
+                );
             }
             return execute(interaction, client);
         },
@@ -100,9 +107,12 @@ async function saveSettings(interaction, data) {
 
 async function changeMode(interaction, key) {
     if (!isServerAdmin(interaction.member)) {
-        return interaction.reply({
-            content: "Only a server administrator can change server modes.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only a server administrator can change server modes.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const value = getValue(interaction).toLowerCase();
     const allowedModes = {
@@ -113,9 +123,9 @@ async function changeMode(interaction, key) {
     };
     const allowed = allowedModes[key];
     if (!allowed.includes(value)) {
-        return interaction.reply({
-            content: `Choose one of: ${allowed.join(", ")}.`,
-        });
+        return interaction.reply(
+            noticePayload(`Choose one of: ${allowed.join(", ")}.`, NOTICE_COLOR_ERROR)
+        );
     }
     const data = getGuildData(interaction.guild.id);
     const settings = getServerSettings(data);
@@ -123,29 +133,40 @@ async function changeMode(interaction, key) {
         ["permissionMode", "propertiesMode"].includes(key) &&
         settings.sessionMode !== "server"
     ) {
-        return interaction.reply({
-            content: "Set the session mode to `server` before changing server permission or properties modes.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Set the session mode to `server` before changing server permission or properties modes.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     if (
         key === "propertiesCombineMode" &&
         (settings.sessionMode !== "server" ||
             settings.propertiesMode !== "combine")
     ) {
-        return interaction.reply({
-            content: "Set the session mode to `server` and the properties mode to `combine` first.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Set the session mode to `server` and the properties mode to `combine` first.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     settings[key] = value;
     await saveSettings(interaction, data);
-    return interaction.reply({ content: `Updated ${key} to \`${value}\`.` });
+    return interaction.reply(
+        noticePayload(`Updated ${key} to \`${value}\`.`)
+    );
 }
 
 async function changeCommandAvailability(interaction, action) {
     if (!isServerAdmin(interaction.member)) {
-        return interaction.reply({
-            content: "Only a server administrator can change command availability.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only a server administrator can change command availability.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const data = getGuildData(interaction.guild.id);
     const settings = getServerSettings(data);
@@ -169,9 +190,12 @@ async function changeCommandAvailability(interaction, action) {
         return interaction.reply({ embeds: [embed] });
     } else {
         if (!value) {
-            return interaction.reply({
-                content: `Usage: \`e!command ${action} <command>\``,
-            });
+            return interaction.reply(
+                noticePayload(
+                    `Usage: \`e!command ${action} <command>\``,
+                    NOTICE_COLOR_ERROR
+                )
+            );
         }
         const canonical = value.replace(/^e!/, "").split(/\s+/)[0];
         const allDisabled = settings.disabledCommands.includes("*");
@@ -198,97 +222,147 @@ async function changeCommandAvailability(interaction, action) {
     }
     await saveSettings(interaction, data);
     if (action === "disable-all" || action === "enable-all") {
-        return interaction.reply({
-            content: action === "disable-all"
-                ? "Disabled all commands except command-management and help commands."
-                : "Enabled all commands.",
-        });
+        return interaction.reply(
+            noticePayload(
+                action === "disable-all"
+                    ? "Disabled all commands except command-management and help commands."
+                    : "Enabled all commands."
+            )
+        );
     }
-    return interaction.reply({
-        content: `${availabilityChange.disabled ? "Disabled" : "Enabled"} \`${availabilityChange.command}\`.`,
-    });
+    return interaction.reply(
+        noticePayload(
+            `${availabilityChange.disabled ? "Disabled" : "Enabled"} \`${availabilityChange.command}\`.`
+        )
+    );
 }
 
 async function toggleServerSetting(interaction, key, label) {
     if (!isServerAdmin(interaction.member)) {
-        return interaction.reply({
-            content: "Only a server administrator can change this server setting.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only a server administrator can change this server setting.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const data = getGuildData(interaction.guild.id);
     const settings = getServerSettings(data);
     settings[key] = !settings[key];
     await saveSettings(interaction, data);
-    return interaction.reply({
-        content: `${label} ${settings[key] ? "enabled" : "disabled"}.`,
-    });
+    return interaction.reply(
+        noticePayload(`${label} ${settings[key] ? "enabled" : "disabled"}.`)
+    );
 }
 
 async function toggleSessionLock(interaction, client) {
     if (!canManageSession(interaction)) {
-        return interaction.reply({
-            content: "Only the current session owner or a server administrator can lock the session.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only the current session owner or a server administrator can lock the session.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const data = getGuildData(interaction.guild.id);
     const settings = getServerSettings(data);
     settings.sessionLocked = !settings.sessionLocked;
     await saveSettings(interaction, data);
-    return interaction.reply({
-        content: `The session is now ${settings.sessionLocked ? "locked" : "unlocked"}.`,
-    });
+    return interaction.reply(
+        noticePayload(
+            `The session is now ${settings.sessionLocked ? "locked" : "unlocked"}.`
+        )
+    );
 }
 
 async function toggleTwentyFourSeven(interaction, client) {
     if (!canManageSession(interaction)) {
-        return interaction.reply({
-            content: "Only the current session owner or a server administrator can change 24/7 mode.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only the current session owner or a server administrator can change 24/7 mode.",
+                NOTICE_COLOR_ERROR
+            )
+        );
+    }
+    const voiceChannelId = interaction.member.voice.channel.id;
+    if (!coordinator.getSessionOwner(voiceChannelId)) {
+        const embed = new EmbedBuilder()
+            .setColor(0xed4245)
+            .setTitle("24/7 Mode")
+            .setDescription("There is no active session in your voice channel.");
+        return interaction.reply({ embeds: [embed] });
+    }
+
+    const newState = !coordinator.getSessionFlag(voiceChannelId, "twentyFourSeven");
+    coordinator.setSessionFlag(voiceChannelId, "twentyFourSeven", newState);
+
+    let player = null;
+    let playerClient = client;
+    for (const botClient of coordinator.getAllClients()) {
+        const candidate = botClient.riffy?.players?.get(interaction.guild.id);
+        if (candidate && candidate.voiceChannel === voiceChannelId) {
+            player = candidate;
+            playerClient = botClient;
+            break;
+        }
     }
     const data = getGuildData(interaction.guild.id);
-    data.twentyFourSeven = !data.twentyFourSeven;
-    const player = client.riffy?.players?.get(interaction.guild.id);
-    if (data.twentyFourSeven && player) {
+    if (newState && player) {
         require("../utils/playback").clearPlayerIdleTimeout(player, data);
     } else if (
-        !data.twentyFourSeven &&
+        !newState &&
         player &&
         !player.playing &&
         !player.paused &&
         !player.queue?.length
     ) {
         await require("../utils/playback").setPlayerIdleTimeout(
-            client,
+            playerClient,
             player,
             data,
             "idle"
         );
     }
-    await saveSettings(interaction, data);
-    return interaction.reply({
-        content: `24/7 mode ${data.twentyFourSeven ? "enabled" : "disabled"}.`,
-    });
+
+    const embed = new EmbedBuilder()
+        .setColor(newState ? 0x57f287 : 0xed4245)
+        .setTitle(`24/7 Mode ${newState ? "Enabled" : "Disabled"}`)
+        .setDescription(
+            newState
+                ? "Active for this session — I'll stay in the voice channel even when the queue is empty."
+                : "Inactive for this session — I'll leave when the queue is empty."
+        );
+    return interaction.reply({ embeds: [embed] });
 }
 
 async function setTimeoutValue(interaction) {
     if (!isServerAdmin(interaction.member)) {
-        return interaction.reply({
-            content: "Only a server administrator can change session timeouts.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only a server administrator can change session timeouts.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const [type, ...durationTokens] = getValue(interaction).split(/\s+/);
     const key = String(type || "").toLowerCase();
     if (!["playing", "listeners", "pause"].includes(key)) {
-        return interaction.reply({
-            content: "Usage: `e!timeout set <playing|listeners|pause> <duration|default|infinite>`",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Usage: `e!timeout set <playing|listeners|pause> <duration|default|infinite>`",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const raw = durationTokens.join(" ");
     const duration = parseDuration(raw);
     if (Number.isNaN(duration) || (!raw && duration !== null) || duration < 0) {
-        return interaction.reply({
-            content: "Provide a duration such as `5m`, `03:00`, `default`, or `infinite`.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Provide a duration such as `5m`, `03:00`, `default`, or `infinite`.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const data = getGuildData(interaction.guild.id);
     const settings = getServerSettings(data);
@@ -317,16 +391,21 @@ async function setTimeoutValue(interaction) {
             );
         }
     }
-    return interaction.reply({
-        content: `The ${key} timeout is now ${formatDuration(settings.timeouts[key])}.`,
-    });
+    return interaction.reply(
+        noticePayload(
+            `The ${key} timeout is now ${formatDuration(settings.timeouts[key])}.`
+        )
+    );
 }
 
 async function setAnnouncementChannel(interaction) {
     if (!isServerAdmin(interaction.member)) {
-        return interaction.reply({
-            content: "Only a server administrator can change the announcement channel.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only a server administrator can change the announcement channel.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const mention = interaction.message?.mentions?.channels?.first?.();
     const match = getValue(interaction).match(/<#?(\d{17,20})>?/);
@@ -341,24 +420,29 @@ async function setAnnouncementChannel(interaction) {
         !channel.isTextBased() ||
         typeof channel.send !== "function"
     ) {
-        return interaction.reply({
-            content: "Choose a text channel in this server.",
-        });
+        return interaction.reply(
+            noticePayload("Choose a text channel in this server.", NOTICE_COLOR_ERROR)
+        );
     }
     const data = getGuildData(interaction.guild.id);
     data.announcementChannelId = channel.id;
     getServerSettings(data).announcementChannelId = channel.id;
     await saveSettings(interaction, data);
-    return interaction.reply({
-        content: `Announcements for new sessions will be sent to ${channel}.`,
-    });
+    return interaction.reply(
+        noticePayload(
+            `Announcements for new sessions will be sent to ${channel}.`
+        )
+    );
 }
 
 async function setPreferredBots(interaction) {
     if (!isServerAdmin(interaction.member)) {
-        return interaction.reply({
-            content: "Only a server administrator can change preferred bots.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only a server administrator can change preferred bots.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const value = getValue(interaction);
     const data = getGuildData(interaction.guild.id);
@@ -368,38 +452,46 @@ async function setPreferredBots(interaction) {
     } else {
         const ids = [...value.matchAll(/<@!?(\d{17,20})>/g)].map((match) => match[1]);
         if (!ids.length) {
-            return interaction.reply({
-                content: "Mention one or more Euphie bots, or use `reset`.",
-            });
+            return interaction.reply(
+                noticePayload(
+                    "Mention one or more Euphie bots, or use `reset`.",
+                    NOTICE_COLOR_ERROR
+                )
+            );
         }
         settings.preferredBotIds = [...new Set(ids)];
     }
     await saveSettings(interaction, data);
-    return interaction.reply({
-        content: settings.preferredBotIds.length
-            ? `Preferred bot order saved: ${settings.preferredBotIds.map((id) => `<@${id}>`).join(", ")}.`
-            : "Preferred bot order reset.",
-    });
+    return interaction.reply(
+        noticePayload(
+            settings.preferredBotIds.length
+                ? `Preferred bot order saved: ${settings.preferredBotIds.map((id) => `<@${id}>`).join(", ")}.`
+                : "Preferred bot order reset."
+        )
+    );
 }
 
 async function setDashboardAccess(interaction) {
     if (!isServerAdmin(interaction.member)) {
-        return interaction.reply({
-            content: "Only a server administrator can change dashboard statistics access.",
-        });
+        return interaction.reply(
+            noticePayload(
+                "Only a server administrator can change dashboard statistics access.",
+                NOTICE_COLOR_ERROR
+            )
+        );
     }
     const value = getValue(interaction).toLowerCase();
     if (!["everyone", "none", "default"].includes(value)) {
-        return interaction.reply({
-            content: "Choose `everyone`, `none`, or `default`.",
-        });
+        return interaction.reply(
+            noticePayload("Choose `everyone`, `none`, or `default`.", NOTICE_COLOR_ERROR)
+        );
     }
     const data = getGuildData(interaction.guild.id);
     getServerSettings(data).dashboardStatisticsAccess = value;
     await saveSettings(interaction, data);
-    return interaction.reply({
-        content: `Dashboard statistics access set to \`${value}\`.`,
-    });
+    return interaction.reply(
+        noticePayload(`Dashboard statistics access set to \`${value}\`.`)
+    );
 }
 
 function getModeCommand(name, aliases, description, key) {
@@ -457,13 +549,20 @@ module.exports = {
         createCommand("preferred-bots-server", "Set the preferred server bot order", ["preferred bots server", "preferred order server", "preferred order guild", "preferred bot server", "preferred bots guild", "preferred bot guild"], setPreferredBots),
         createCommand("announce-channel-reset", "Reset the default announcement channel", ["announce channel reset"], async (interaction) => {
             if (!isServerAdmin(interaction.member)) {
-                return interaction.reply({ content: "Only a server administrator can change the announcement channel." });
+                return interaction.reply(
+                    noticePayload(
+                        "Only a server administrator can change the announcement channel.",
+                        NOTICE_COLOR_ERROR
+                    )
+                );
             }
             const data = getGuildData(interaction.guild.id);
             data.announcementChannelId = null;
             getServerSettings(data).announcementChannelId = null;
             await saveSettings(interaction, data);
-            return interaction.reply({ content: "The default announcement channel was reset." });
+            return interaction.reply(
+                noticePayload("The default announcement channel was reset.")
+            );
         }),
         createCommand("page-replace-delete-toggle", "Toggle paged-message deletion when replaced", ["page replace delete toggle"], (interaction) => toggleServerSetting(interaction, "pageDeleteOnReplace", "Page replace delete")),
         createCommand("dashboard-statistics-access", "Set dashboard statistics access", ["dashboard statistics access", "dashboard set statistics access", "set dashboard statistics access", "dashboard statistics access set"], setDashboardAccess),

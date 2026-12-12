@@ -778,6 +778,12 @@ function setupPlayerHandler(client) {
                 );
             }
 
+            try {
+                const { recordPlayedTrackKeys } = require("../utils/autoplay");
+                recordPlayedTrackKeys(guildData, track);
+                saveGuildData(player.guildId, guildData).catch(() => {});
+            } catch {}
+
             startPlayerTracking(client, player);
 
             // Start voice channel monitoring

@@ -16,6 +16,7 @@ const { ButtonStyle } = require("discord.js");
 const {
     getSpotifyTrackDisplayParts,
     getSpotifyTrackFailureName,
+    getSpotifyTrackUrl,
     getTrackAnnouncementUrl,
 } = require("./search");
 
@@ -88,14 +89,16 @@ function getTrackSourceEmoji(client = null, player = null, track = null) {
         /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?youtube\.com\/|^(?:https?:\/\/)?youtu\.be\//i.test(
             trackUri
         );
+    const preferSpotify =
+        Boolean(info.preferSpotifyDisplay) && Boolean(getSpotifyTrackUrl(track));
     const emojiName = appleMusicSource
         ? APPLE_MUSIC_EMOJI_NAME
-        : youtubeSource
+        : youtubeSource && !preferSpotify
           ? YOUTUBE_EMOJI_NAME
           : SPOTIFY_EMOJI_NAME;
     const emojiIds = appleMusicSource
         ? APPLE_MUSIC_EMOJIS
-        : youtubeSource
+        : youtubeSource && !preferSpotify
           ? YOUTUBE_EMOJIS
           : SPOTIFY_EMOJIS;
 
@@ -346,6 +349,58 @@ function capitalize(str) {
     return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
+const NOTICE_COLOR_INFO = 0x2b2d31;
+const NOTICE_COLOR_ERROR = 0xed4245;
+const NOTICE_COLOR_SUCCESS = 0x57f287;
+
+function noticeEmbed(content, color = NOTICE_COLOR_INFO) {
+    return new EmbedBuilder()
+        .setColor(color)
+        .setDescription(String(content ?? "\u200b").slice(0, 4096));
+}
+
+function noticePayload(content, color = NOTICE_COLOR_INFO) {
+    return { embeds: [noticeEmbed(content, color)] };
+}
+
+const NOTICE_PING_PATTERN = /<@!?&?\d{17,20}>|@everyone|@here/;
+const INVISIBLE_CHARS = /[\u200b-\u200d\ufeff]/g;
+
+function guessNoticeColor(text) {
+    const trimmed = String(text).trimStart();
+    if (/^[❌⚠️🚫⛔]/u.test(trimmed)) return NOTICE_COLOR_ERROR;
+    if (/^[✅🎉🎊]/u.test(trimmed)) return NOTICE_COLOR_SUCCESS;
+    return NOTICE_COLOR_INFO;
+}
+
+/**
+ * Converts a reply payload that only carries `content` text into an embed
+ * payload, preserving flags/components/etc. Payloads that already have
+ * embeds, polls, attachments-only content, empty/invisible text, or
+ * intentional pings are returned unchanged.
+ */
+function embedifyPayload(payload) {
+    if (payload == null) return payload;
+    if (typeof payload === "string") {
+        const visible = payload.replace(INVISIBLE_CHARS, "").trim();
+        if (!visible || visible.length > 4000 || NOTICE_PING_PATTERN.test(payload)) {
+            return payload;
+        }
+        return noticePayload(payload, guessNoticeColor(payload));
+    }
+    if (typeof payload !== "object" || Array.isArray(payload)) return payload;
+    if (payload.embeds?.length || payload.poll || payload.content == null) {
+        return payload;
+    }
+    const text = String(payload.content);
+    const visible = text.replace(INVISIBLE_CHARS, "").trim();
+    if (!visible || visible.length > 4000 || NOTICE_PING_PATTERN.test(text)) {
+        return payload;
+    }
+    const { content, ...rest } = payload;
+    return { ...rest, embeds: [noticeEmbed(text, guessNoticeColor(text))] };
+}
+
 module.exports = {
     getTrackSourceEmoji,
     getTrackSourceEmojiSeparator,
@@ -358,4 +413,10 @@ module.exports = {
     createQueueContainer,
     formatDuration,
     safeArtworkUrl,
+    noticeEmbed,
+    noticePayload,
+    embedifyPayload,
+    NOTICE_COLOR_INFO,
+    NOTICE_COLOR_ERROR,
+    NOTICE_COLOR_SUCCESS,
 };

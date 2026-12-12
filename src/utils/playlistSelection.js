@@ -1,6 +1,7 @@
 const { randomUUID } = require("crypto");
 const { getDB } = require("./database");
 const { ActionRowBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } = require("discord.js");
+const { noticePayload } = require("./components");
 const { preparePlaybackTracks } = require("./playbackOptions");
 const {
     getSpotifyPlaylistId,
@@ -174,7 +175,9 @@ async function handlePlaylistSelection(interaction, client) {
         const result = await require("../commands/play").execute(interaction, client);
         if (interaction.playbackQueryQueued) {
             await interaction.message.edit({
-                content: `Queued **${selectedTrack.title}** from **${selection.name || "the playlist"}**.`,
+                ...noticePayload(
+                    `Queued **${selectedTrack.title}** from **${selection.name || "the playlist"}**.`
+                ),
                 components: [],
             });
         }

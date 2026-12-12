@@ -8,6 +8,7 @@ const {
     StringSelectMenuOptionBuilder,
 } = require("discord.js");
 const { DEFAULT_PREFIX, getPrefix } = require("./prefixStore");
+const { embedifyPayload } = require("./components");
 
 const PREFIX = DEFAULT_PREFIX;
 
@@ -126,7 +127,7 @@ function sanitizePayload(payload) {
         out.flags = Number(out.flags) & ~MessageFlags.Ephemeral;
         if (out.flags === 0) delete out.flags;
     }
-    return out;
+    return embedifyPayload(out);
 }
 
 function createUsageHelpPayload(message, command, payload) {

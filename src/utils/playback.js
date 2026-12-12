@@ -544,9 +544,13 @@ function setPlayerPauseTimeout(client, player) {
                   }))
                 : null;
             if (textChannel) {
+                const embed = new EmbedBuilder()
+                    .setColor(0xed4245)
+                    .setDescription(
+                        `I left the voice channel — playback was paused for ${formatDuration(timeoutMs)}.`
+                    );
                 await textChannel.send({
-                    content:
-                        `I left the voice channel after playback was paused for ${formatDuration(timeoutMs)}.`,
+                    embeds: [embed],
                     allowedMentions: { parse: [] },
                 });
             }
@@ -563,7 +567,8 @@ function setPlayerPauseTimeout(client, player) {
 
 function setPlayerIdleTimeout(client, player, guildData, reason = "idle") {
     if (!player || !client) return;
-    if (guildData?.twentyFourSeven) {
+    const coordinator = require("./mongoCoordinator");
+    if (coordinator.getSessionFlag(player.voiceChannel, "twentyFourSeven")) {
         clearPlayerIdleTimeout(player, guildData);
         return;
     }

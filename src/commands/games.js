@@ -177,15 +177,23 @@ async function startGuessGame(interaction, client) {
     });
     collector.on("end", async (_collected, reason) => {
         try {
+            const trackName = `**${track.info.title}** by **${track.info.author || "Unknown"}**`;
             if (reason === "correct" && winner) {
+                const embed = new EmbedBuilder()
+                    .setColor(0x57f287)
+                    .setTitle("Correct guess")
+                    .setDescription(`The song was ${trackName}.`);
                 await interaction.channel.send({
-                    content: `🎉 <@${winner.id}> guessed correctly! The song was **${track.info.title}** by **${track.info.author || "Unknown"}**.`,
+                    content: `<@${winner.id}>`,
+                    embeds: [embed],
                     allowedMentions: { users: [winner.id] },
                 });
             } else {
-                await interaction.channel.send({
-                    content: `Time is up! The song was **${track.info.title}** by **${track.info.author || "Unknown"}**.`,
-                });
+                const embed = new EmbedBuilder()
+                    .setColor(0x2b2d31)
+                    .setTitle("Time's up")
+                    .setDescription(`The song was ${trackName}.`);
+                await interaction.channel.send({ embeds: [embed] });
             }
             await saveGameResult({
                 guildId: interaction.guild.id,

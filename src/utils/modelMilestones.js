@@ -1,3 +1,4 @@
+const { EmbedBuilder } = require("discord.js");
 const { getDB, isDBConnected } = require("./database");
 const { applyGuildBotProfile } = require("./guildBotProfile");
 const coordinator = require("./mongoCoordinator");
@@ -69,8 +70,13 @@ async function notifyModel(guildId, userId, channelId) {
         throw new Error(`Configured model notification channel ${channelId} is unavailable.`);
     }
 
+    const embed = new EmbedBuilder()
+        .setColor(0x2b2d31)
+        .setTitle("New model")
+        .setDescription("You've hit **100 hours** of listening — you're now the model.");
     await channel.send({
-        content: `<@${userId}> has hit 100 hours using Euphie. You are now the model.`,
+        content: `<@${userId}>`,
+        embeds: [embed],
         allowedMentions: { users: [userId] },
     });
     return true;

@@ -1,5 +1,9 @@
 const { startIfIdle, markPlayerIdle, isActivelyPlaying } = require("./playback");
-const { resolveSpotifyTrackAudio } = require("./search");
+const {
+    resolveSpotifyTrackAudio,
+    getSpotifyTrackUrl,
+    getTrackDisplayParts,
+} = require("./search");
 const { getDB, isDBConnected } = require("./database");
 const { getTopTracks } = require("./mongoStats");
 
@@ -169,6 +173,85 @@ function sameArtistKey(artist) {
         .toLowerCase()
         .replace(/\s*-\s*topic$/i, "")
         .trim();
+}
+
+const RECENT_PLAYED_KEYS_LIMIT = 300;
+
+function getYoutubeVideoId(uri) {
+    const match = String(uri || "").match(
+        /(?:youtube\.com\/(?:watch\?[^ ]*v=|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/
+    );
+    return match ? match[1] : null;
+}
+
+function getDedupTitleKey(title, artist) {
+    const normalizedTitle = normalizeAutoplayTitle(title);
+    if (!normalizedTitle) return null;
+    return `t:${normalizeAutoplayTitle(artist)}::${normalizedTitle}`;
+}
+
+function getTrackDedupKeys(track) {
+    const keys = new Set();
+    const info = track?.info || {};
+
+    try {
+        const spotifyUrl = getSpotifyTrackUrl(track);
+        const spotifyMatch =
+            spotifyUrl && spotifyUrl.match(/track\/([A-Za-z0-9]+)/);
+        if (spotifyMatch) keys.add(`sp:${spotifyMatch[1]}`);
+    } catch {}
+
+    const videoId = getYoutubeVideoId(info.uri);
+    if (videoId) keys.add(`yt:${videoId}`);
+
+    let title = info.spotifyTitle || null;
+    let artist = info.spotifyArtist || null;
+    if (!title || !artist) {
+        const parts = getTrackDisplayParts(track);
+        title = title || parts.title;
+        artist = artist || parts.author;
+    }
+    const titleKey = getDedupTitleKey(title, artist);
+    if (titleKey) keys.add(titleKey);
+
+    return [...keys];
+}
+
+function getRecentPlayedKeys(guildData) {
+    const keys = guildData?.autoplayRecentKeys;
+    return new Set(Array.isArray(keys) ? keys : []);
+}
+
+function isRecentlyPlayedTrack(guildData, track) {
+    const recent = getRecentPlayedKeys(guildData);
+    if (!recent.size || !track) return false;
+    return getTrackDedupKeys(track).some((key) => recent.has(key));
+}
+
+function isRecentlyPlayedCandidate(guildData, candidate) {
+    const recent = getRecentPlayedKeys(guildData);
+    if (!recent.size || !candidate) return false;
+    const key = getDedupTitleKey(
+        candidate.title || candidate.info?.title,
+        candidate.artist || candidate.info?.author
+    );
+    return key ? recent.has(key) : false;
+}
+
+function recordPlayedTrackKeys(guildData, track) {
+    if (!guildData || !track) return;
+    const keys = getTrackDedupKeys(track);
+    if (!keys.length) return;
+    const existing = Array.isArray(guildData.autoplayRecentKeys)
+        ? guildData.autoplayRecentKeys
+        : [];
+    const merged = [...existing];
+    for (const key of keys) {
+        const index = merged.indexOf(key);
+        if (index !== -1) merged.splice(index, 1);
+        merged.push(key);
+    }
+    guildData.autoplayRecentKeys = merged.slice(-RECENT_PLAYED_KEYS_LIMIT);
 }
 
 function addSeed(seeds, title, artist, weight = 1) {
@@ -617,17 +700,21 @@ async function performAutoplay(client, player, guildData = {}) {
         ) {
             break;
         }
+        if (isRecentlyPlayedCandidate(guildData, cand)) continue;
         searchAttempts += 1;
         if (cand.history) {
             if (audioResolutionAttempts >= maxAudioResolutionAttempts) break;
             audioResolutionAttempts += 1;
-            chosenTrack = await resolveYoutubeTrack(
+            const resolved = await resolveYoutubeTrack(
                 client,
                 cand,
                 requester,
                 recentTitleSet
             );
-            if (chosenTrack) break;
+            if (resolved && !isRecentlyPlayedTrack(guildData, resolved)) {
+                chosenTrack = resolved;
+                break;
+            }
             continue;
         }
         try {
@@ -647,8 +734,11 @@ async function performAutoplay(client, player, guildData = {}) {
                     ) || null;
 
                 if (valid) {
-                    chosenTrack = await resolveNextPlayable(valid);
-                    if (chosenTrack) break;
+                    const resolved = await resolveNextPlayable(valid);
+                    if (resolved && !isRecentlyPlayedTrack(guildData, resolved)) {
+                        chosenTrack = resolved;
+                        break;
+                    }
                 }
             }
         } catch (err) {
@@ -679,7 +769,12 @@ async function performAutoplay(client, player, guildData = {}) {
                                 .trim() !== radioAvoidArtist &&
                             !isRecent(t)
                     ) || res.tracks.find((t) => !isRecent(t));
-                if (found) chosenTrack = await resolveNextPlayable(found);
+                if (found) {
+                    const resolved = await resolveNextPlayable(found);
+                    if (resolved && !isRecentlyPlayedTrack(guildData, resolved)) {
+                        chosenTrack = resolved;
+                    }
+                }
             }
         } catch (error) {
             console.error(
@@ -698,23 +793,30 @@ async function performAutoplay(client, player, guildData = {}) {
             6
         );
         for (const seed of replaySeeds) {
-            chosenTrack = await resolveYoutubeTrack(
+            if (isRecentlyPlayedCandidate(guildData, seed)) continue;
+            const resolved = await resolveYoutubeTrack(
                 client,
                 seed,
                 requester,
                 recentTitleSet
             );
-            if (chosenTrack) break;
+            if (resolved && !isRecentlyPlayedTrack(guildData, resolved)) {
+                chosenTrack = resolved;
+                break;
+            }
         }
     }
 
     if (!chosenTrack) {
-        chosenTrack = await getUnseededTrack(
+        const unseeded = await getUnseededTrack(
             client,
             player.guildId,
             requester,
             recentTitleSet
         );
+        if (unseeded && !isRecentlyPlayedTrack(guildData, unseeded)) {
+            chosenTrack = unseeded;
+        }
     }
 
     if (!chosenTrack) {
@@ -732,6 +834,10 @@ async function performAutoplay(client, player, guildData = {}) {
         isPlayerBusy(player)
     ) {
         return false;
+    }
+
+    if (chosenTrack.info) {
+        chosenTrack.info.preferSpotifyDisplay = true;
     }
 
     // Add track to queue and play immediately
@@ -805,4 +911,5 @@ module.exports = {
     getRecommendations,
     handleAutoplay,
     startAutoplayIfIdle,
+    recordPlayedTrackKeys,
 };
