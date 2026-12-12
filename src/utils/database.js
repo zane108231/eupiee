@@ -10,15 +10,15 @@ async function connectToMongoDB() {
     try {
         await client.connect();
         console.log("[euphire] Successfully connected to MongoDB!");
-        
+
         // Get database name from URI or use default
         const dbName = uri.split('/').pop().split('?')[0] || 'euphire';
         db = client.db(dbName);
         isConnected = true;
-        
+
         // Create indexes for performance
         await createIndexes();
-        
+
         return client;
     } catch (err) {
         console.error("[euphire] MongoDB connection error:", err.message);
@@ -41,29 +41,40 @@ async function createIndexes() {
         await db.collection('sessions').createIndex({ botId: 1 });
         await db.collection('sessions').createIndex({ djUserId: 1 });
         await db.collection('sessions').createIndex({ guildId: 1 });
-        
+
         // Guild data collection indexes
         await db.collection('guildData').createIndex({ guildId: 1 }, { unique: true });
-        
+
         // User data collection indexes (for Last.fm)
         await db.collection('userData').createIndex({ userId: 1 }, { unique: true });
-        
+
         // User stats collection indexes
         await db.collection('userStats').createIndex({ userId: 1 }, { unique: true });
-        
+
         // Server stats collection indexes
         await db.collection('serverStats').createIndex({ userId: 1, guildId: 1 }, { unique: true });
 
         // Per-server listening time used for the 100-hour bot model milestone
         await db.collection('modelListeningStats').createIndex({ guildId: 1, userId: 1 }, { unique: true });
         await db.collection('modelListeningStats').createIndex({ guildId: 1, listeningMs: -1 });
-        
+
         // Track stats collection indexes
         await db.collection('trackStats').createIndex({ userId: 1, trackId: 1 }, { unique: true });
-        
+        await db.collection('trackStats').createIndex({ userId: 1, listeningMs: -1 });
+
         // Shared listening collection indexes
         await db.collection('sharedListening').createIndex({ userId: 1, friendId: 1, guildId: 1 }, { unique: true });
-        
+        await db.collection('sharedListening').createIndex({ userId: 1, sharedMs: -1 });
+
+        // Server stats profile ordering
+        await db.collection('serverStats').createIndex({ userId: 1, listeningMs: -1 });
+
+        // Durable stats outbox for background profile aggregation
+        await db.collection('statsOutbox').createIndex(
+            { processedAt: 1, nextAttemptAt: 1, createdAt: 1 }
+        );
+        await db.collection('statsOutbox').createIndex({ kind: 1 });
+
         // Active sessions collection indexes
         await db.collection('activeSessions').createIndex({ sessionId: 1 }, { unique: true });
         await db.collection('activeSessions').createIndex({ guildId: 1 });
@@ -90,10 +101,13 @@ async function createIndexes() {
         await db.collection('playlistSelections').createIndex({ token: 1 }, { unique: true });
         await db.collection('playlistSelections').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
         await db.collection('systemState').createIndex({ key: 1 }, { unique: true });
-        
+
         // Session participants collection indexes
         await db.collection('sessionParticipants').createIndex({ sessionId: 1, userId: 1 }, { unique: true });
-        
+
+        // Voice-channel aggregate stats used by profile/stat pages
+        await db.collection('voiceSessionStats').createIndex({ voiceChannelId: 1 }, { unique: true });
+
         console.log("[euphire] MongoDB indexes created successfully");
     } catch (err) {
         console.error("[euphire] Error creating indexes:", err.message);

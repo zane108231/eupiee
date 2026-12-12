@@ -1,4 +1,5 @@
 const { getDB, getMongoClient, isDBConnected } = require('./database');
+const { getGuildData, saveGuildData } = require('./mongoGuildData');
 
 /**
  * MongoDB-based bot coordinator
@@ -307,7 +308,81 @@ class MongoCoordinator {
         this.botSessions.get(botId).delete(oldVoiceChannelId);
         this.botSessions.get(botId).add(newVoiceChannelId);
         this.updateStatusBoard(sessionGuildId);
+        this._moveVoiceChannelSessionPermissions(
+            sessionGuildId,
+            oldVoiceChannelId,
+            newVoiceChannelId
+        );
         return true;
+    }
+
+    /**
+     * Session permissions are scoped to a voice session, not a channel.
+     * Clear the stored rules for a voice channel without blocking the caller;
+     * the in-memory guild store is updated synchronously and MongoDB is
+     * persisted in the background.
+     */
+    _sessionPermissionStoreHasRules(store) {
+        if (!store || typeof store !== "object") return false;
+        return (
+            Object.keys(store.allows || {}).length > 0 ||
+            Object.keys(store.denies || {}).length > 0 ||
+            (store.allowEveryone || []).length > 0 ||
+            (store.denyEveryone || []).length > 0
+        );
+    }
+
+    _clearVoiceChannelSessionPermissions(guildId, voiceChannelId) {
+        if (!guildId || !voiceChannelId) return;
+        try {
+            const guildData = getGuildData(guildId);
+            const store = guildData?.sessionPermissionsByChannel?.[voiceChannelId];
+            if (!store) return;
+            const hadRules = this._sessionPermissionStoreHasRules(store);
+            delete guildData.sessionPermissionsByChannel[voiceChannelId];
+            if (hadRules) {
+                saveGuildData(guildId, guildData).catch(() => {});
+            }
+        } catch (error) {
+            console.warn(
+                `[euphire] Failed to clear session permissions for VC ${voiceChannelId}:`,
+                error.message
+            );
+        }
+    }
+
+    /**
+     * When a session moves to a different voice channel, carry its session
+     * permission rules with it and drop any stale rules on the new channel.
+     */
+    _moveVoiceChannelSessionPermissions(
+        guildId,
+        oldVoiceChannelId,
+        newVoiceChannelId
+    ) {
+        if (!guildId || !oldVoiceChannelId || !newVoiceChannelId) return;
+        if (oldVoiceChannelId === newVoiceChannelId) return;
+        try {
+            const guildData = getGuildData(guildId);
+            const stores = guildData?.sessionPermissionsByChannel;
+            if (!stores) return;
+            const oldStore = stores[oldVoiceChannelId];
+            const newStore = stores[newVoiceChannelId];
+            const hadRules =
+                this._sessionPermissionStoreHasRules(oldStore) ||
+                this._sessionPermissionStoreHasRules(newStore);
+            delete stores[oldVoiceChannelId];
+            delete stores[newVoiceChannelId];
+            if (oldStore) stores[newVoiceChannelId] = oldStore;
+            if (hadRules) {
+                saveGuildData(guildId, guildData).catch(() => {});
+            }
+        } catch (error) {
+            console.warn(
+                `[euphire] Failed to move session permissions from VC ${oldVoiceChannelId} to ${newVoiceChannelId}:`,
+                error.message
+            );
+        }
     }
 
     getSessionDJ(voiceChannelId) {
@@ -415,6 +490,7 @@ class MongoCoordinator {
      */
     async reserveSpecificBot(voiceChannelId, userId, botId, guildId, force = false) {
         const existingOwner = this.sessionOwners.get(voiceChannelId);
+        const hadExistingOwner = Boolean(existingOwner);
         if (existingOwner && existingOwner !== botId) {
             console.log(
                 `[euphire] Cannot reserve VC ${voiceChannelId} for bot ${botId}; it is owned by ${existingOwner}`
@@ -450,6 +526,9 @@ class MongoCoordinator {
 
         // Save to MongoDB
         await this.saveSessionToDB(voiceChannelId, botId, guildId, userId);
+        if (guildId && !hadExistingOwner) {
+            this._clearVoiceChannelSessionPermissions(guildId, voiceChannelId);
+        }
         this.updateStatusBoard(guildId);
 
         return true;
@@ -488,6 +567,7 @@ class MongoCoordinator {
 
         // Delete from MongoDB
         await this.deleteSessionFromDB(voiceChannelId);
+        this._clearVoiceChannelSessionPermissions(guildId, voiceChannelId);
         this.updateStatusBoard(guildId);
 
         console.log(`[euphire] Released bot ${botId} from voice channel ${voiceChannelId}`);

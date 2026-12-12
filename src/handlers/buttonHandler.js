@@ -616,11 +616,18 @@ async function handleButtonInteraction(client, interaction) {
             player.autoplayEnabled = !player.autoplayEnabled;
             if (player.autoplayEnabled) {
                 player.autoplayRequesterId = interaction.user.id;
-                await require("../utils/autoplay").startAutoplayIfIdle(
-                    client,
-                    player,
-                    guildData
-                );
+                try {
+                    await require("../utils/autoplay").startAutoplayIfIdle(
+                        client,
+                        player,
+                        guildData
+                    );
+                } catch (error) {
+                    console.error(
+                        `[euphire] Failed to start autoplay in guild ${guildId}:`,
+                        error
+                    );
+                }
             } else {
                 delete player.autoplayRequesterId;
             }

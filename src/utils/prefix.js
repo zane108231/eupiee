@@ -323,6 +323,7 @@ function createPrefixInteraction(message, command, args) {
         message,
         args,
         commandName: command.data?.name,
+        mentionBotId: message.mentionBotId || null,
         deferred: false,
         replied: false,
         ephemeral: false,

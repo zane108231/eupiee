@@ -1,5 +1,7 @@
-const { startIfIdle } = require("./playback");
+const { startIfIdle, markPlayerIdle, isActivelyPlaying } = require("./playback");
+const { resolveSpotifyTrackAudio } = require("./search");
 const { getDB, isDBConnected } = require("./database");
+const { getTopTracks } = require("./mongoStats");
 
 const API_KEY = process.env.LASTFM_API_KEY;
 
@@ -34,8 +36,9 @@ async function getRecommendations(artist, title, recentTitles = [], recentArtist
             const res = await fetch(url);
             const data = await res.json();
             const tracks = data?.similartracks?.track;
-            if (Array.isArray(tracks) && tracks.length > 0) {
-                for (const t of tracks) {
+            const trackList = Array.isArray(tracks) ? tracks : tracks ? [tracks] : [];
+            if (trackList.length > 0) {
+                for (const t of trackList) {
                     const tName = t.name;
                     const aName = (t.artist?.name || "").trim();
                     const lowerAName = aName.toLowerCase();
@@ -56,23 +59,33 @@ async function getRecommendations(artist, title, recentTitles = [], recentArtist
                 const res = await fetch(url);
                 const data = await res.json();
                 const similarArtists = data?.similarartists?.artist || [];
-                for (const sim of similarArtists) {
-                    const simName = (sim.name || "").trim();
-                    if (!simName || simName.toLowerCase() === lowerCurrentArtist) continue;
+                const artistList = Array.isArray(similarArtists)
+                    ? similarArtists
+                    : [similarArtists];
+                for (let i = 0; i < artistList.length; i += 3) {
+                    await Promise.all(
+                        artistList.slice(i, i + 3).map(async (sim) => {
+                            const simName = (sim.name || "").trim();
+                            if (!simName || simName.toLowerCase() === lowerCurrentArtist) return;
 
-                    // Fetch top 2 tracks for this similar artist
-                    try {
-                        const tUrl = `https://ws.audioscrobbler.com/2.0/?method=artist.gettoptracks&artist=${encodeURIComponent(simName)}&api_key=${API_KEY}&format=json&limit=2`;
-                        const tRes = await fetch(tUrl);
-                        const tData = await tRes.json();
-                        const topTracks = tData?.toptracks?.track || [];
-                        for (const t of topTracks) {
-                            const tName = t.name;
-                            if (tName && !recentTitlesSet.has(tName.toLowerCase())) {
-                                candidates.push({ title: tName, artist: simName });
-                            }
-                        }
-                    } catch {}
+                            // Fetch top 2 tracks for this similar artist
+                            try {
+                                const tUrl = `https://ws.audioscrobbler.com/2.0/?method=artist.gettoptracks&artist=${encodeURIComponent(simName)}&api_key=${API_KEY}&format=json&limit=2`;
+                                const tRes = await fetch(tUrl);
+                                const tData = await tRes.json();
+                                const topTracks = tData?.toptracks?.track || [];
+                                const topTrackList = Array.isArray(topTracks)
+                                    ? topTracks
+                                    : [topTracks];
+                                for (const t of topTrackList) {
+                                    const tName = t.name;
+                                    if (tName && !recentTitlesSet.has(tName.toLowerCase())) {
+                                        candidates.push({ title: tName, artist: simName });
+                                    }
+                                }
+                            } catch {}
+                        })
+                    );
                 }
             } catch (err) {
                 console.error("[euphire] [Autoplay] artist.getsimilar error:", err.message);
@@ -84,51 +97,404 @@ async function getRecommendations(artist, title, recentTitles = [], recentArtist
 }
 
 function getTrackInfo(track) {
-    if (track?.info?.title) return track.info;
-    if (!track?.title) return null;
+    const info = track?.info;
+    if (info?.title) return info;
+
+    const title =
+        track?.spotifyTitle ||
+        track?.displayTitle ||
+        track?.title ||
+        null;
+    if (!title) return null;
 
     return {
-        title: track.title,
-        author: track.author || "",
-        uri: track.uri || null,
+        title,
+        author:
+            track?.spotifyArtist ||
+            track?.displayAuthor ||
+            track?.author ||
+            "",
+        uri: track?.uri || track?.spotifyUrl || null,
     };
 }
 
-async function getRequesterRecentTrack(userId) {
-    if (!userId || !isDBConnected()) return null;
+async function getRequesterRecentTracks(userId, limit = 15) {
+    if (!userId || !isDBConnected()) return [];
 
     try {
         const recent = await getDB()
             .collection("recentTracks")
             .findOne({ userId: String(userId) });
-        const tracks = recent?.tracks;
-        const lastTrack = Array.isArray(tracks) ? tracks[tracks.length - 1] : null;
-        const info = getTrackInfo(lastTrack);
-        return info ? { ...lastTrack, info } : null;
+        const tracks = Array.isArray(recent?.tracks) ? recent.tracks : [];
+        return tracks
+            .slice(-limit)
+            .reverse()
+            .map((track) => {
+                const info = getTrackInfo(track);
+                return info ? { ...track, info } : null;
+            })
+            .filter(Boolean);
     } catch (error) {
         console.error(
             `[euphire] Could not load autoplay history for user ${userId}:`,
+            error.message
+        );
+        return [];
+    }
+}
+
+async function getRequesterRecentTrack(userId) {
+    const tracks = await getRequesterRecentTracks(userId, 1);
+    return tracks[0] || null;
+}
+
+function seedKey(title, artist) {
+    return `${String(artist || "").toLowerCase()}::${String(title || "").toLowerCase()}`;
+}
+
+function normalizeAutoplayTitle(title) {
+    return cleanTrackName(title)
+        .toLowerCase()
+        .replace(/\s*[([][^\])]*[\])]/g, " ")
+        .replace(
+            /\b(radio edit|remaster(?:ed)?|live|acoustic|official|video|audio|lyrics?|hd|4k|edit|version|mix|single|album version)\b/g,
+            " "
+        )
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+}
+
+function sameArtistKey(artist) {
+    return String(artist || "")
+        .toLowerCase()
+        .replace(/\s*-\s*topic$/i, "")
+        .trim();
+}
+
+function addSeed(seeds, title, artist, weight = 1) {
+    let cleanTitle = cleanTrackName(title);
+    let cleanArtist = String(artist || "")
+        .replace(/\s*-\s*Topic$/i, "")
+        .trim();
+
+    if (cleanTitle.includes(" - ")) {
+        const [prefix, ...rest] = cleanTitle.split(" - ");
+        const suffix = rest.join(" - ").trim();
+        const prefixLower = prefix.trim().toLowerCase();
+        if (
+            suffix &&
+            (!cleanArtist ||
+                prefixLower === cleanArtist.toLowerCase() ||
+                cleanTitle
+                    .toLowerCase()
+                    .startsWith(`${cleanArtist.toLowerCase()} - `))
+        ) {
+            if (!cleanArtist) cleanArtist = prefix.trim();
+            cleanTitle = suffix;
+        }
+    }
+
+    if (!cleanTitle || !cleanArtist || /^unknown/i.test(cleanArtist)) return;
+
+    const key = seedKey(cleanTitle, cleanArtist);
+    const existing = seeds.get(key);
+    const nextWeight = Math.max(1, Number(weight) || 1);
+    if (existing) {
+        existing.weight = Math.max(existing.weight, nextWeight);
+    } else {
+        seeds.set(key, {
+            title: cleanTitle,
+            artist: cleanArtist,
+            weight: nextWeight,
+        });
+    }
+}
+
+function shuffleArray(array) {
+    const result = [...array];
+    for (let i = result.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+}
+
+function weightedSample(items, count = 1) {
+    const pool = items
+        .map((item) => ({ ...item, weight: Math.max(1, Number(item.weight) || 1) }))
+        .filter((item) => item.title && item.artist);
+    const picked = [];
+
+    while (pool.length > 0 && picked.length < count) {
+        const total = pool.reduce((sum, item) => sum + item.weight, 0);
+        let cursor = Math.random() * total;
+        let index = 0;
+        for (; index < pool.length; index += 1) {
+            cursor -= pool[index].weight;
+            if (cursor <= 0) break;
+        }
+        picked.push(pool.splice(Math.min(index, pool.length - 1), 1)[0]);
+    }
+
+    return picked;
+}
+
+async function getVoiceChannelTopTracks(voiceChannelId, limit = 20) {
+    if (!voiceChannelId || !isDBConnected()) return [];
+
+    try {
+        const doc = await getDB()
+            .collection("voiceSessionStats")
+            .findOne({ voiceChannelId: String(voiceChannelId) });
+        const tracks = doc?.tracks;
+        if (!tracks || typeof tracks !== "object") return [];
+
+        return Object.values(tracks)
+            .map((track) => ({
+                title: track?.trackTitle,
+                artist: track?.trackArtist,
+                weight: Math.max(1, Number(track?.playCount) || 1),
+            }))
+            .filter((track) => track.title && track.artist)
+            .sort((a, b) => b.weight - a.weight)
+            .slice(0, limit);
+    } catch (error) {
+        console.error(
+            `[euphire] Could not load voice-channel autoplay history for ${voiceChannelId}:`,
+            error.message
+        );
+        return [];
+    }
+}
+
+async function getAutoplaySeedTracks(player, guildData = {}) {
+    const seeds = new Map();
+    const userId = player.autoplayRequesterId
+        ? String(player.autoplayRequesterId)
+        : null;
+
+    const endedTracks = [player.previous, player.current]
+        .map((track, index) => {
+            const info = getTrackInfo(track);
+            return info ? { info, weight: index === 0 ? 12 : 9 } : null;
+        })
+        .filter(Boolean);
+
+    for (const track of endedTracks) {
+        addSeed(seeds, track.info.title, track.info.author, track.weight);
+    }
+
+    if (endedTracks.length === 0) {
+        const lastTrack = await getRequesterRecentTrack(userId);
+        if (lastTrack?.info) {
+            addSeed(
+                seeds,
+                lastTrack.info.title,
+                lastTrack.info.author,
+                12
+            );
+        }
+    }
+
+    const previousTracks = Array.isArray(guildData.previousTracks)
+        ? guildData.previousTracks
+        : [];
+    for (const track of previousTracks.slice(-12)) {
+        const info = getTrackInfo(track);
+        if (info) addSeed(seeds, info.title, info.author, 5);
+    }
+
+    if (userId) {
+        try {
+            const topTracks = await getTopTracks(userId, 40);
+            for (const track of topTracks) {
+                const listeningHours = Math.min(
+                    (Number(track.listeningMs) || 0) / 3600000,
+                    24
+                );
+                const weight =
+                    2 +
+                    (Number(track.playCount) || 0) * 2 +
+                    listeningHours * 0.5;
+                addSeed(
+                    seeds,
+                    track.trackTitle,
+                    track.trackArtist,
+                    weight
+                );
+            }
+        } catch (error) {
+            console.error(
+                `[euphire] Could not load profile autoplay seeds for user ${userId}:`,
+                error.message
+            );
+        }
+
+        const recentTracks = await getRequesterRecentTracks(userId, 20);
+        for (const track of recentTracks) {
+            if (track.info) {
+                addSeed(seeds, track.info.title, track.info.author, 7);
+            }
+        }
+    }
+
+    const voiceTracks = await getVoiceChannelTopTracks(
+        player.voiceChannel,
+        20
+    );
+    for (const track of voiceTracks) {
+        addSeed(seeds, track.title, track.artist, track.weight + 2);
+    }
+
+    return [...seeds.values()]
+        .sort((a, b) => b.weight - a.weight)
+        .slice(0, 80);
+}
+
+async function getUnseededTrack(
+    client,
+    guildId,
+    requester = client.user,
+    recentTitleSet = null
+) {
+    const isRecent = (track) =>
+        recentTitleSet?.has(normalizeAutoplayTitle(track?.info?.title));
+
+    try {
+        const queries = shuffleArray([
+            "popular songs",
+            "top hits",
+            "trending songs",
+            "viral hits",
+        ]).slice(0, 3);
+
+        for (const query of queries) {
+            const result = await client.riffy.resolve({
+                query,
+                source: "spsearch",
+                requester,
+            });
+            const candidates = shuffleArray(
+                (result?.tracks || [])
+                    .slice(0, 12)
+                    .filter((track) => !isRecent(track))
+            );
+            for (const candidate of candidates.slice(0, 6)) {
+                const playableTrack = await resolvePlayableTrack(
+                    client,
+                    candidate,
+                    requester
+                );
+                if (playableTrack) return playableTrack;
+            }
+        }
+    } catch (error) {
+        console.error(
+            `[euphire] Could not find a starting track for autoplay in guild ${guildId}:`,
+            error.message
+        );
+    }
+
+    for (const query of shuffleArray([
+        "popular songs",
+        "top hits",
+        "trending music",
+    ]).slice(0, 2)) {
+        const track = await resolveYoutubeTrack(
+            client,
+            { title: query },
+            requester,
+            recentTitleSet
+        );
+        if (track) return track;
+    }
+
+    return null;
+}
+
+function getAutoplayRequester(client, player) {
+    return player.autoplayRequesterId
+        ? { id: String(player.autoplayRequesterId) }
+        : client.user;
+}
+
+function isAutoplayBlocked(player) {
+    return Boolean(
+        player?._stoppingPlayer ||
+            player?._restoringSession ||
+            player?._cancelPendingResume
+    );
+}
+
+function isPlayerBusy(player) {
+    return Boolean(
+        player &&
+            (player.playing ||
+                player.paused ||
+                player._euphireActiveTrack ||
+                player._pendingPlaybackStart ||
+                player._pendingResumeSnapshot ||
+                isActivelyPlaying(player))
+    );
+}
+
+async function resolvePlayableTrack(client, track, requester) {
+    if (!track) return null;
+
+    try {
+        const playableTrack = await resolveSpotifyTrackAudio(
+            client.riffy,
+            track,
+            requester
+        );
+        if (!playableTrack) return null;
+        if (playableTrack.info && !playableTrack.info.requester) {
+            playableTrack.info.requester = requester;
+        }
+        return playableTrack;
+    } catch (error) {
+        console.error(
+            `[euphire] Autoplay audio resolution failed for "${track?.info?.title || "Unknown"}":`,
             error.message
         );
         return null;
     }
 }
 
-async function getUnseededTrack(client, guildId) {
+async function resolveYoutubeTrack(
+    client,
+    candidate,
+    requester,
+    recentTitleSet = null
+) {
+    const title = candidate?.title || candidate?.info?.title;
+    const artist = candidate?.artist || candidate?.info?.author;
+    if (!title) return null;
+
+    const query = `${title} ${artist || ""}`.trim();
     try {
         const result = await client.riffy.resolve({
-            query: "popular songs",
-            source: "spsearch",
-            requester: client.user,
+            query,
+            source: "ytsearch",
+            requester,
         });
         const tracks = result?.tracks || [];
-        if (tracks.length === 0) return null;
-
-        const candidates = tracks.slice(0, Math.min(tracks.length, 10));
-        return candidates[Math.floor(Math.random() * candidates.length)];
+        const track = recentTitleSet
+            ? tracks.find(
+                  (item) =>
+                      !recentTitleSet.has(
+                          normalizeAutoplayTitle(item.info?.title)
+                      )
+              )
+            : tracks[0];
+        if (!track) return null;
+        if (track.info && !track.info.requester) {
+            track.info.requester = requester;
+        }
+        return track;
     } catch (error) {
         console.error(
-            `[euphire] Could not find a starting track for autoplay in guild ${guildId}:`,
+            `[euphire] Autoplay YouTube resolution failed for "${title}":`,
             error.message
         );
         return null;
@@ -140,67 +506,149 @@ async function getUnseededTrack(client, guildId) {
  * Enqueues a diverse recommended track and starts playback without an extra announcement embed.
  * The standard "Started playing" player UI will naturally display on trackStart.
  */
-async function handleAutoplay(client, player, guildData) {
+async function performAutoplay(client, player, guildData = {}) {
     if (!player?.autoplayEnabled) return false;
-    if (!player || !player.voiceChannel) return false;
+    if (!player.voiceChannel) return false;
+    if (isAutoplayBlocked(player) || isPlayerBusy(player)) return false;
+    if (typeof player.queue?.add !== "function") return false;
 
+    const requester = getAutoplayRequester(client, player);
     console.log(`[euphire] Autoplay triggered for guild ${player.guildId}`);
 
-    const lastTrack = [
-        player.previous,
-        player.current,
-    ]
-        .map((track) => {
-            const info = getTrackInfo(track);
-            return info ? { ...track, info } : null;
-        })
-        .find(Boolean) ||
-        (await getRequesterRecentTrack(player.autoplayRequesterId));
-
-    const recentTitles = (guildData.previousTracks || [])
+    const previousTracks = Array.isArray(guildData.previousTracks)
+        ? guildData.previousTracks
+        : [];
+    const recentTitles = previousTracks
         .map((t) => t.info?.title || t.title)
         .filter(Boolean);
-
-    const recentArtists = (guildData.previousTracks || [])
+    const recentArtists = previousTracks
         .map((t) => t.info?.author || t.author)
         .filter(Boolean);
+    const endedTrackInfos = [player.previous, player.current]
+        .map((track) => getTrackInfo(track))
+        .filter(Boolean);
+    for (const info of endedTrackInfos) {
+        if (info.title) recentTitles.push(info.title);
+        if (info.author) recentArtists.push(info.author);
+    }
+    const recentTitleSet = new Set(
+        recentTitles
+            .map((title) => normalizeAutoplayTitle(title))
+            .filter(Boolean)
+    );
 
-    let artist = lastTrack?.info?.author || "";
-    let title = lastTrack?.info?.title || "";
-    if (title) recentTitles.push(title);
-    if (artist) recentArtists.push(artist);
+    const seedTracks = await getAutoplaySeedTracks(player, guildData);
+    const seedsForRecommendations = API_KEY
+        ? weightedSample(seedTracks, 2)
+        : [];
+    const candidateMap = new Map();
 
-    if ((!artist || artist === "Unknown" || artist.includes("- Topic")) && title.includes(" - ")) {
-        const parts = title.split(" - ");
-        artist = parts[0].trim();
-        title = parts.slice(1).join(" - ").trim();
+    for (const seed of seedsForRecommendations) {
+        const recommendations = await getRecommendations(
+            seed.artist,
+            seed.title,
+            [...recentTitles, seed.title],
+            recentArtists
+        );
+        for (const candidate of recommendations) {
+            const key = seedKey(
+                normalizeAutoplayTitle(candidate.title) || candidate.title,
+                candidate.artist
+            );
+            if (!candidateMap.has(key)) {
+                candidateMap.set(key, candidate);
+            }
+        }
     }
 
-    const lowerCurrentArtist = artist.toLowerCase().trim();
-    const candidates = lastTrack
-        ? await getRecommendations(artist, title, recentTitles, recentArtists)
-        : [];
+    const seedsForHistory = seedsForRecommendations.length
+        ? seedsForRecommendations
+        : weightedSample(seedTracks, 2);
+    const historyCandidateMap = new Map();
+
+    for (const seed of seedsForHistory) {
+        const seedArtistKey = sameArtistKey(seed.artist);
+        const seedTitleKey = normalizeAutoplayTitle(seed.title);
+        const sameArtistPool = seedTracks.filter(
+            (item) =>
+                sameArtistKey(item.artist) === seedArtistKey &&
+                normalizeAutoplayTitle(item.title) !== seedTitleKey &&
+                !recentTitleSet.has(normalizeAutoplayTitle(item.title))
+        );
+        for (const item of weightedSample(sameArtistPool, 3)) {
+            const key = seedKey(
+                normalizeAutoplayTitle(item.title) || item.title,
+                item.artist
+            );
+            if (!candidateMap.has(key) && !historyCandidateMap.has(key)) {
+                historyCandidateMap.set(key, {
+                    title: item.title,
+                    artist: item.artist,
+                    history: true,
+                });
+            }
+        }
+    }
+
+    const candidates = [
+        ...shuffleArray([...candidateMap.values()]),
+        ...shuffleArray([...historyCandidateMap.values()]),
+    ];
+    const radioSeeds = weightedSample(seedTracks, 3);
 
     let chosenTrack = null;
+    let audioResolutionAttempts = 0;
+    let searchAttempts = 0;
+    const maxAudioResolutionAttempts = 4;
+    const maxSearchAttempts = 8;
+    const resolveNextPlayable = async (track) => {
+        if (!track || audioResolutionAttempts >= maxAudioResolutionAttempts) {
+            return null;
+        }
+        audioResolutionAttempts += 1;
+        return resolvePlayableTrack(client, track, requester);
+    };
 
-    // Try resolving candidates via Riffy (spsearch)
+    // Try resolving shuffled candidates via Riffy (spsearch)
     for (const cand of candidates) {
+        if (
+            audioResolutionAttempts >= maxAudioResolutionAttempts ||
+            searchAttempts >= maxSearchAttempts
+        ) {
+            break;
+        }
+        searchAttempts += 1;
+        if (cand.history) {
+            if (audioResolutionAttempts >= maxAudioResolutionAttempts) break;
+            audioResolutionAttempts += 1;
+            chosenTrack = await resolveYoutubeTrack(
+                client,
+                cand,
+                requester,
+                recentTitleSet
+            );
+            if (chosenTrack) break;
+            continue;
+        }
         try {
             const query = `${cand.title} ${cand.artist}`;
             const res = await client.riffy.resolve({
                 query: query,
                 source: "spsearch",
-                requester: client.user,
+                requester,
             });
             if (res?.tracks?.length > 0) {
-                // Pick track ensuring it's not the same artist
-                const valid = res.tracks.find(
-                    (t) => (t.info?.author || "").toLowerCase().trim() !== lowerCurrentArtist
-                ) || res.tracks[0];
+                const valid =
+                    res.tracks.find(
+                        (t) =>
+                            !recentTitleSet.has(
+                                normalizeAutoplayTitle(t.info?.title)
+                            )
+                    ) || null;
 
                 if (valid) {
-                    chosenTrack = valid;
-                    break;
+                    chosenTrack = await resolveNextPlayable(valid);
+                    if (chosenTrack) break;
                 }
             }
         } catch (err) {
@@ -208,50 +656,123 @@ async function handleAutoplay(client, player, guildData) {
         }
     }
 
-    // Fallback: search Spotify radio for similar artist songs
-    if (!chosenTrack && artist) {
+    // Fallback: search radio mixes seeded from the listener's history
+    for (const seed of radioSeeds) {
+        if (chosenTrack) break;
+        const radioArtist = String(seed?.artist || "").trim();
+        if (!radioArtist) continue;
+        const radioAvoidArtist = radioArtist.toLowerCase();
         try {
             const res = await client.riffy.resolve({
-                query: `${artist} radio`,
+                query: `${radioArtist} radio`,
                 source: "spsearch",
-                requester: client.user,
+                requester,
             });
             if (res?.tracks?.length > 0) {
-                // Find a track by a DIFFERENT artist that hasn't been played recently
-                const found = res.tracks.find(
-                    (t) =>
-                        (t.info?.author || "").toLowerCase().trim() !== lowerCurrentArtist &&
-                        !recentTitles.some((r) => r.toLowerCase() === t.info?.title?.toLowerCase())
-                );
-                if (found) chosenTrack = found;
+                const isRecent = (track) =>
+                    recentTitleSet.has(normalizeAutoplayTitle(track.info?.title));
+                const found =
+                    res.tracks.find(
+                        (t) =>
+                            String(t.info?.author || "")
+                                .toLowerCase()
+                                .trim() !== radioAvoidArtist &&
+                            !isRecent(t)
+                    ) || res.tracks.find((t) => !isRecent(t));
+                if (found) chosenTrack = await resolveNextPlayable(found);
             }
         } catch (error) {
             console.error(
-                `[euphire] Autoplay radio search failed for "${artist}":`,
+                `[euphire] Autoplay radio search failed for "${radioArtist}":`,
                 error.message
             );
         }
     }
 
-    if (!chosenTrack && (!lastTrack || !artist)) {
-        chosenTrack = await getUnseededTrack(client, player.guildId);
+    if (!chosenTrack) {
+        const replaySeeds = weightedSample(
+            seedTracks.filter(
+                (seed) =>
+                    !recentTitleSet.has(normalizeAutoplayTitle(seed.title))
+            ),
+            6
+        );
+        for (const seed of replaySeeds) {
+            chosenTrack = await resolveYoutubeTrack(
+                client,
+                seed,
+                requester,
+                recentTitleSet
+            );
+            if (chosenTrack) break;
+        }
     }
 
     if (!chosenTrack) {
-        console.log("[euphire] Autoplay: could not resolve any diverse recommendation");
+        chosenTrack = await getUnseededTrack(
+            client,
+            player.guildId,
+            requester,
+            recentTitleSet
+        );
+    }
+
+    if (!chosenTrack) {
+        console.log(
+            `[euphire] Autoplay: could not resolve a track for guild ${player.guildId} ` +
+                `(seeds=${seedTracks.length}, candidates=${candidates.length})`
+        );
         return false;
     }
 
-    console.log(`[euphire] Autoplay resolved: "${chosenTrack.info.title}" by "${chosenTrack.info.author}"`);
+    console.log(`[euphire] Autoplay resolved: "${chosenTrack.info?.title}" by "${chosenTrack.info?.author}"`);
+    if (
+        !player.autoplayEnabled ||
+        isAutoplayBlocked(player) ||
+        isPlayerBusy(player)
+    ) {
+        return false;
+    }
 
     // Add track to queue and play immediately
     player.queue.add(chosenTrack);
     guildData.cannotSendPlayer = false;
     await startIfIdle(player);
 
+    if (!player.playing && !player.paused) {
+        if (
+            typeof player.queue.indexOf === "function" &&
+            typeof player.queue.splice === "function"
+        ) {
+            const queuedIndex = player.queue.indexOf(chosenTrack);
+            if (queuedIndex !== -1) {
+                player.queue.splice(queuedIndex, 1);
+            }
+        }
+        return false;
+    }
+
     // No separate announcement message sent as requested.
     // The regular "Started playing" card will display via trackStart.
     return true;
+}
+
+async function handleAutoplay(client, player, guildData = {}) {
+    if (!player?.autoplayEnabled || !player.voiceChannel) return false;
+    if (player._autoplayPending) return player._autoplayPending;
+
+    const pending = Promise.resolve().then(() =>
+        performAutoplay(client, player, guildData)
+    );
+    player._autoplayPending = pending;
+
+    try {
+        return await pending;
+    } finally {
+        if (player._autoplayPending === pending) {
+            delete player._autoplayPending;
+        }
+    }
 }
 
 async function startAutoplayIfIdle(client, player, guildData) {
@@ -260,9 +781,21 @@ async function startAutoplayIfIdle(client, player, guildData) {
         !player.voiceChannel ||
         player.playing ||
         player.paused ||
-        player.queue?.length
+        player._pendingPlaybackStart ||
+        player._pendingResumeSnapshot ||
+        isAutoplayBlocked(player)
     ) {
         return false;
+    }
+
+    if (player._euphireActiveTrack && player.queue?.length) {
+        return false;
+    }
+
+    markPlayerIdle(player);
+    if (player.queue?.length) {
+        await startIfIdle(player);
+        return Boolean(player.playing || player.paused);
     }
 
     return handleAutoplay(client, player, guildData);

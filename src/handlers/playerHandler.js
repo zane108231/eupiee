@@ -22,7 +22,6 @@ const {
     setTrackPlaybackEndTimer,
 } = require("../utils/playback");
 const { getHumanVoiceMembers } = require("../utils/voiceMembers");
-const { resetSessionPermissions } = require("../utils/permissions");
 const { handleQueueLoopTrackEnd } = require("../utils/queueLoop");
 const { startSession, updateSessionProgress, endSession, addSessionParticipant, removeSessionParticipant } = require("../utils/mongoStats");
 const { startPlayerTracking, stopPlayerTracking } = require("../utils/modelMilestones");
@@ -748,12 +747,52 @@ function setupPlayerHandler(client) {
                 coordinator.getSessionDJ(player.voiceChannel),
                 player.voiceChannel
             );
-            await updateVoiceStatus(
+            updateVoiceStatus(
                 client,
                 player,
                 track,
                 voiceStatusSettings
-            );
+            ).catch((err) => {
+                console.warn(
+                    `[euphire] updateVoiceStatus failed for ${player.guildId}:`,
+                    err?.message || err
+                );
+            });
+
+            try {
+                if (!track?.info?.spotifyTitle) {
+                    const requester =
+                        track?.info?.requester ||
+                        (player.requesterId ? { id: player.requesterId } : null);
+                    const spotifyMetadata = await findSpotifyTrackMetadata(
+                        client.riffy,
+                        track,
+                        requester
+                    );
+                    applySpotifyTrackMetadata(track, spotifyMetadata);
+                }
+            } catch (err) {
+                console.error(
+                    `[euphire] [${client.botId}] Spotify metadata lookup failed:`,
+                    err?.message || err
+                );
+            }
+
+            startPlayerTracking(client, player);
+
+            // Start voice channel monitoring
+            startVoiceChannelMonitoring(client, player.guildId);
+
+            if (shouldAnnounceTrackStart(player, track)) {
+                announceNowPlaying(client, player, track, guildData).catch(
+                    (err) => {
+                        console.error(
+                            "[euphire] announceNowPlaying failed:",
+                            err?.message || err
+                        );
+                    }
+                );
+            }
 
             await require("../utils/playbackRecovery")
                 .saveRecentlyPlayedTrack(track)
@@ -895,18 +934,6 @@ function setupPlayerHandler(client) {
             // Clear queue end time since a new track started
             guildData.queueEndTime = null;
 
-            if (!track?.info?.spotifyTitle) {
-                const requester =
-                    track?.info?.requester ||
-                    (player.requesterId ? { id: player.requesterId } : null);
-                const spotifyMetadata = await findSpotifyTrackMetadata(
-                    client.riffy,
-                    track,
-                    requester
-                );
-                applySpotifyTrackMetadata(track, spotifyMetadata);
-            }
-
             // Start statistics tracking session
             try {
                 const requester = track.info.requester;
@@ -952,15 +979,6 @@ function setupPlayerHandler(client) {
             } catch (err) {
                 console.error("[euphire] Failed to start stats session:", err.message);
                 console.error("[euphire] Stack:", err.stack);
-            }
-
-            startPlayerTracking(client, player);
-
-            // Start voice channel monitoring
-            startVoiceChannelMonitoring(client, player.guildId);
-
-            if (shouldAnnounceTrackStart(player, track)) {
-                await announceNowPlaying(client, player, track, guildData);
             }
 
             // Auto-update interval disabled (no progress bars)
@@ -1249,7 +1267,7 @@ function setupPlayerHandler(client) {
             // Autoplay is scoped to this player session.
             if (!queueWasCleared && player.autoplayEnabled) {
                 const { handleAutoplay } = require("../utils/autoplay");
-                const autoplayStarted = await handleAutoplay(client, player, guildData, resolveAssignedChannel);
+                const autoplayStarted = await handleAutoplay(client, player, guildData);
                 if (autoplayStarted) {
                     console.log(`[euphire] Autoplay successfully queued and started next track in guild ${player.guildId}`);
                     return;
@@ -1336,16 +1354,6 @@ function setupPlayerHandler(client) {
         
         if (!hasOtherActivePlayer(client, player.guildId)) {
             clearUpdateInterval(guildData);
-        }
-        if (player.voiceChannel) {
-            try {
-                await resetSessionPermissions(player.guildId, player.voiceChannel);
-            } catch (error) {
-                console.error(
-                    `[euphire] Failed to reset session permissions after ${client.botId} disconnected:`,
-                    error.message
-                );
-            }
         }
     });
 

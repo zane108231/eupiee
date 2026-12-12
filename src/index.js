@@ -143,6 +143,13 @@ async function shutdown(signal) {
     server.close();
 
     try {
+        await require("./utils/mongoStats").flushStatsOutbox();
+    } catch (error) {
+        checkpointFailed = true;
+        console.error("[euphire] Failed to flush stats outbox during shutdown:", error);
+    }
+
+    try {
         await disconnectFromMongoDB();
     } catch (error) {
         checkpointFailed = true;
@@ -172,7 +179,7 @@ function createBotInstance(token, botId) {
     client.botId = botId;
 
     const primaryNodeName = config.node.name || config.node.host;
-    client.riffy = new Riffy(client, [config.node, config.backupNode], {
+    client.riffy = new Riffy(client, [config.node], {
         send: (payload) => {
             const guildId = payload?.d?.guild_id;
             if (!guildId) return;

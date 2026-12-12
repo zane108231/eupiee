@@ -1,4 +1,5 @@
 const { handlePrefixCommand } = require("../handlers/commandHandler");
+const { getAllValidPrefixes } = require("../utils/prefixStore");
 const { JOCKIE_BOT_IDS } = require("../utils/jockieBotIds");
 const { EmbedBuilder } = require("discord.js");
 const coordinator = require("../utils/mongoCoordinator");
@@ -46,11 +47,7 @@ async function respondToJockieNoBotsMessage(client, message) {
     }
 }
 
-async function respondToEuphieMention(client, message) {
-    if (!client.user?.id || !message.mentions?.users?.has(client.user.id)) {
-        return false;
-    }
-
+async function sendBasicCommandsEmbed(client, message) {
     const supportUrl = "https://discord.gg/mCCyM8Msxm";
     const embed = new EmbedBuilder()
         .setColor(0xf4a7c7)
@@ -73,7 +70,49 @@ async function respondToEuphieMention(client, message) {
             error.message
         );
     }
+}
 
+/**
+ * A leading @Euphie mention acts as a prefix: "@Euphie join" runs `join`.
+ * A bare "@Euphie" sends the basic commands embed. Mentions that only come
+ * from replying to a bot message (no literal <@id> in content) are ignored.
+ */
+async function respondToEuphieMention(client, message) {
+    const botId = client.user?.id;
+    if (!botId) return false;
+
+    const content = message.content || "";
+    const mentionMatch = content.match(new RegExp(`^\\s*<@!?${botId}>\\s*`));
+    if (!mentionMatch) return false;
+
+    const rest = content.slice(mentionMatch[0].length).trim();
+    if (!rest) {
+        await sendBasicCommandsEmbed(client, message);
+        return true;
+    }
+
+    const prefixes = getAllValidPrefixes(message.guild.id, message.author.id);
+    const prefix = prefixes[0] || "e!";
+    let commandText = rest;
+    const lower = commandText.toLowerCase();
+    for (const p of prefixes) {
+        if (p && lower.startsWith(p.toLowerCase())) {
+            commandText = commandText.slice(p.length).trim();
+            break;
+        }
+    }
+
+    // Hide the bot from mentions so user-argument parsing sees real users only.
+    const mentions = Object.create(message.mentions || null);
+    if (message.mentions?.users) {
+        mentions.users = message.mentions.users.filter((u) => u.id !== botId);
+    }
+    const commandMessage = Object.create(message);
+    commandMessage.content = `${prefix} ${commandText}`;
+    commandMessage.mentions = mentions;
+    commandMessage.mentionBotId = botId;
+
+    await handlePrefixCommand(client, commandMessage);
     return true;
 }
 

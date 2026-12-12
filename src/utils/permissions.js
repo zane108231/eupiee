@@ -262,12 +262,7 @@ async function ensureAllowMaps(guildId, voiceChannelId = null) {
         guildData.serverPermissions = createPermissionStore();
     }
     if (voiceChannelId && !guildData.sessionPermissionsByChannel[voiceChannelId]) {
-        if (hasPermissionRules(guildData.sessionPermissions)) {
-            guildData.sessionPermissionsByChannel[voiceChannelId] = guildData.sessionPermissions;
-            guildData.sessionPermissions = createPermissionStore();
-        } else {
-            guildData.sessionPermissionsByChannel[voiceChannelId] = createPermissionStore();
-        }
+        guildData.sessionPermissionsByChannel[voiceChannelId] = createPermissionStore();
     }
     return guildData;
 }

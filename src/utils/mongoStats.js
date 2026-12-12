@@ -169,8 +169,310 @@ async function updateSessionProgress(sessionId, positionMs, isPaused = false) {
     );
 }
 
+const STATS_OUTBOX_BATCH_SIZE = 25;
+const STATS_OUTBOX_MAX_ATTEMPTS = 25;
+let statsFlushTimer = null;
+let statsFlushInterval = null;
+let statsProcessing = false;
+
+function ensureStatsFlushInterval() {
+    if (statsFlushInterval) return;
+    statsFlushInterval = setInterval(() => {
+        void processStatsOutbox();
+    }, 3000);
+    statsFlushInterval.unref?.();
+}
+
+function scheduleStatsFlush(delayMs = 250) {
+    ensureStatsFlushInterval();
+    if (statsFlushTimer) return;
+    statsFlushTimer = setTimeout(() => {
+        statsFlushTimer = null;
+        void processStatsOutbox();
+    }, delayMs);
+    statsFlushTimer.unref?.();
+}
+
+function pendingStatsJobFilter(now = Date.now()) {
+    return {
+        processedAt: null,
+        attempts: { $lt: STATS_OUTBOX_MAX_ATTEMPTS },
+        $or: [
+            { nextAttemptAt: { $exists: false } },
+            { nextAttemptAt: null },
+            { nextAttemptAt: { $lte: now } },
+        ],
+    };
+}
+
+async function applyStatsPayload(db, payload, mongoSession) {
+    const endedAt = payload.endedAt || Date.now();
+    const listeners = Array.isArray(payload.listeners)
+        ? payload.listeners
+        : [];
+    const userOps = [];
+    const serverOps = [];
+    const trackOps = [];
+    const voiceOps = [];
+    const sharedOps = [];
+
+    for (const listener of listeners) {
+        const userId = String(listener.userId);
+        const listenedMs = Math.max(0, Math.floor(Number(listener.listenedMs) || 0));
+        const playIncrement = Math.max(
+            0,
+            Math.floor(Number(listener.playIncrement) || 0)
+        );
+        if (!userId || listenedMs <= 0) continue;
+
+        userOps.push({
+            updateOne: {
+                filter: { userId },
+                update: {
+                    $inc: {
+                        totalListeningMs: listenedMs,
+                        tracksPlayed: playIncrement,
+                    },
+                    $set: { updatedAt: endedAt },
+                    $setOnInsert: {
+                        userId,
+                        createdAt: endedAt,
+                    },
+                },
+                upsert: true,
+            },
+        });
+
+        serverOps.push({
+            updateOne: {
+                filter: { userId, guildId: payload.guildId },
+                update: {
+                    $inc: { listeningMs: listenedMs },
+                    $set: {
+                        guildName: payload.guildName || "Unknown Server",
+                        updatedAt: endedAt,
+                    },
+                    $setOnInsert: {
+                        userId,
+                        guildId: payload.guildId,
+                        createdAt: endedAt,
+                    },
+                },
+                upsert: true,
+            },
+        });
+
+        trackOps.push({
+            updateOne: {
+                filter: { userId, trackId: payload.trackId },
+                update: {
+                    $inc: {
+                        listeningMs: listenedMs,
+                        playCount: playIncrement,
+                    },
+                    $set: {
+                        trackTitle: payload.trackTitle || "Unknown Track",
+                        trackArtist: payload.trackArtist || null,
+                        trackArtistSource: payload.trackArtistSource || null,
+                        trackSourceName: payload.trackSourceName || null,
+                        trackUri: payload.trackUri || null,
+                        updatedAt: endedAt,
+                    },
+                    $setOnInsert: {
+                        userId,
+                        trackId: payload.trackId,
+                        createdAt: endedAt,
+                    },
+                },
+                upsert: true,
+            },
+        });
+    }
+
+    if (payload.voiceChannelId) {
+        const voiceUpdate = {
+            $inc: { totalTrackPlaytimeMs: payload.durationMs || 0 },
+            $set: { updatedAt: endedAt },
+            $setOnInsert: {
+                guildId: payload.guildId,
+                voiceChannelId: payload.voiceChannelId,
+                createdAt: payload.startedAt || endedAt,
+                tracksPlayed: 0,
+            },
+        };
+        for (const listener of listeners) {
+            const userId = String(listener.userId);
+            const listenedMs = Math.max(
+                0,
+                Math.floor(Number(listener.listenedMs) || 0)
+            );
+            if (!userId || listenedMs <= 0) continue;
+            voiceUpdate.$inc[`listeners.${userId}.listenedMs`] = listenedMs;
+            voiceUpdate.$set[`listeners.${userId}.userId`] = userId;
+        }
+        voiceOps.push({
+            updateOne: {
+                filter: { voiceChannelId: payload.voiceChannelId },
+                update: voiceUpdate,
+                upsert: true,
+            },
+        });
+    }
+
+    for (let i = 0; i < listeners.length; i += 1) {
+        for (let j = i + 1; j < listeners.length; j += 1) {
+            const sharedMs = Math.min(
+                Math.max(0, Math.floor(Number(listeners[i].listenedMs) || 0)),
+                Math.max(0, Math.floor(Number(listeners[j].listenedMs) || 0))
+            );
+            if (sharedMs < 5000) continue;
+
+            const userA = String(listeners[i].userId);
+            const userB = String(listeners[j].userId);
+            if (!userA || !userB || userA === userB) continue;
+
+            for (const [userId, friendId] of [
+                [userA, userB],
+                [userB, userA],
+            ]) {
+                sharedOps.push({
+                    updateOne: {
+                        filter: { userId, friendId, guildId: payload.guildId },
+                        update: {
+                            $inc: { sharedMs },
+                            $set: { updatedAt: endedAt },
+                            $setOnInsert: {
+                                userId,
+                                friendId,
+                                guildId: payload.guildId,
+                                createdAt: endedAt,
+                            },
+                        },
+                        upsert: true,
+                    },
+                });
+            }
+        }
+    }
+
+    const collections = [
+        ["userStats", userOps],
+        ["serverStats", serverOps],
+        ["trackStats", trackOps],
+        ["voiceSessionStats", voiceOps],
+        ["sharedListening", sharedOps],
+    ];
+    for (const [collectionName, ops] of collections) {
+        if (ops.length === 0) continue;
+        await db
+            .collection(collectionName)
+            .bulkWrite(ops, { session: mongoSession });
+    }
+}
+
+async function processStatsOutboxJob(job) {
+    const db = getDB();
+    const mongoSession = getMongoClient().startSession();
+    try {
+        await mongoSession.withTransaction(async () => {
+            await applyStatsPayload(db, job.payload || {}, mongoSession);
+            await db.collection("statsOutbox").updateOne(
+                { _id: job._id },
+                {
+                    $set: {
+                        processedAt: Date.now(),
+                        lastError: null,
+                    },
+                },
+                { session: mongoSession }
+            );
+        });
+    } finally {
+        await mongoSession.endSession();
+    }
+}
+
+async function markStatsJobFailed(job, error) {
+    try {
+        const attempts = Number(job.attempts) || 0;
+        const backoffMs = Math.min(60000, 1000 * 2 ** attempts);
+        await getDB()
+            .collection("statsOutbox")
+            .updateOne(
+                { _id: job._id },
+                {
+                    $inc: { attempts: 1 },
+                    $set: {
+                        lastError: String(error?.message || error),
+                        nextAttemptAt: Date.now() + backoffMs,
+                    },
+                }
+            );
+    } catch (markError) {
+        console.error(
+            "[euphire] Failed to mark stats outbox job as failed:",
+            markError.message
+        );
+    }
+}
+
+async function processStatsOutbox() {
+    if (statsProcessing || !isDBConnected()) return 0;
+    statsProcessing = true;
+    let processed = 0;
+
+    try {
+        const db = getDB();
+        const jobs = await db
+            .collection("statsOutbox")
+            .find(pendingStatsJobFilter())
+            .sort({ createdAt: 1 })
+            .limit(STATS_OUTBOX_BATCH_SIZE)
+            .toArray();
+
+        for (const job of jobs) {
+            try {
+                await processStatsOutboxJob(job);
+                processed += 1;
+            } catch (error) {
+                await markStatsJobFailed(job, error);
+                console.error(
+                    `[euphire] Stats outbox job ${job._id} failed:`,
+                    error.message
+                );
+            }
+        }
+
+        if (jobs.length === STATS_OUTBOX_BATCH_SIZE) {
+            scheduleStatsFlush(100);
+        }
+        return processed;
+    } catch (error) {
+        console.error("[euphire] Stats outbox processing failed:", error.message);
+        scheduleStatsFlush(2000);
+        return processed;
+    } finally {
+        statsProcessing = false;
+    }
+}
+
+async function countPendingStatsJobs() {
+    if (!isDBConnected()) return 0;
+    return getDB()
+        .collection("statsOutbox")
+        .countDocuments(pendingStatsJobFilter());
+}
+
+async function flushStatsOutbox(maxBatches = 40) {
+    for (let i = 0; i < maxBatches; i += 1) {
+        if ((await countPendingStatsJobs()) === 0) break;
+        const processed = await processStatsOutbox();
+        if (processed === 0) break;
+    }
+}
+
 /**
- * End a session and commit the listening time to statistics.
+ * End a session and queue the listening time for background stats commit.
  * @param {string} sessionId
  * @param {boolean} completedNaturally - Track finished without manual skip/stop
  * @param {number|null} actualPositionMs - Time listened before track ended/skipped
@@ -259,115 +561,59 @@ async function endSession(sessionId, completedNaturally = false, actualPositionM
                 );
             }
 
-            console.log(`[euphire] endSession: committing stats for ${listeners.size} listener(s):`, [...listeners.entries()]);
+            const statListeners = [...listeners.entries()]
+                .filter(([_, listenedMs]) => listenedMs >= 5000)
+                .map(([listenerId, listenedMs]) => {
+                    const trackPlayedIncrement =
+                        (completedNaturally &&
+                            listenedMs >= Math.min(30000, durationMs * 0.5)) ||
+                        listenedMs >= 30000
+                            ? 1
+                            : 0;
+                    return {
+                        userId: String(listenerId),
+                        listenedMs,
+                        playIncrement: trackPlayedIncrement,
+                    };
+                });
 
-            for (const [listenerId, listenerMs] of listeners.entries()) {
-                if (listenerMs < 5000) continue;
+            const payload = {
+                sessionId,
+                guildId: activeSession.guildId,
+                guildName: activeSession.guildName || "Unknown Server",
+                ownerId: activeSession.userId,
+                botId: activeSession.botId || null,
+                voiceChannelId: activeSession.voiceChannelId || null,
+                trackId: activeSession.trackId,
+                trackTitle: activeSession.trackTitle || "Unknown Track",
+                trackArtist: activeSession.trackArtist || null,
+                trackArtistSource: activeSession.trackArtistSource || null,
+                trackSourceName: activeSession.trackSourceName || null,
+                trackUri: activeSession.trackUri || null,
+                startedAt: activeSession.startedAt,
+                endedAt: now,
+                durationMs,
+                completedNaturally,
+                listeners: statListeners,
+            };
 
-                await ensureUser(listenerId, mongoSession);
-
-                const trackPlayedIncrement =
-                    (completedNaturally &&
-                        listenerMs >= Math.min(30000, durationMs * 0.5)) ||
-                    listenerMs >= 30000
-                        ? 1
-                        : 0;
-
-                await db.collection('userStats').updateOne(
-                    { userId: listenerId },
-                    {
-                        $inc: {
-                            totalListeningMs: listenerMs,
-                            tracksPlayed: trackPlayedIncrement,
-                        },
-                        $set: { updatedAt: now },
+            await db.collection('statsOutbox').updateOne(
+                { _id: sessionId },
+                {
+                    $set: {
+                        kind: "trackSession",
+                        payload,
+                        updatedAt: now,
                     },
-                    { upsert: true, session: mongoSession }
-                );
-
-                await db.collection('serverStats').updateOne(
-                    { userId: listenerId, guildId: activeSession.guildId },
-                    {
-                        $inc: { listeningMs: listenerMs },
-                        $set: {
-                            guildName: activeSession.guildName || "Unknown Server",
-                        },
-                    },
-                    { upsert: true, session: mongoSession }
-                );
-
-                await db.collection('trackStats').updateOne(
-                    { userId: listenerId, trackId: activeSession.trackId },
-                    {
-                        $inc: {
-                            listeningMs: listenerMs,
-                            playCount: trackPlayedIncrement,
-                        },
-                        $set: {
-                            trackTitle: activeSession.trackTitle || "Unknown Track",
-                            trackArtist: activeSession.trackArtist,
-                            trackArtistSource: activeSession.trackArtistSource,
-                            trackSourceName: activeSession.trackSourceName,
-                            trackUri: activeSession.trackUri,
-                        },
-                    },
-                    { upsert: true, session: mongoSession }
-                );
-                console.log(`[euphire] endSession: updated stats for listener ${listenerId}: +${listenerMs}ms, +${trackPlayedIncrement} plays`);
-            }
-
-            const qualifiedListeners = [...listeners.entries()]
-                .filter(([_, listenedMs]) => listenedMs >= 5000);
-
-            if (activeSession.voiceChannelId) {
-                const sessionStatsUpdate = {
-                    $inc: { totalTrackPlaytimeMs: durationMs },
-                    $set: { updatedAt: now },
                     $setOnInsert: {
-                        guildId: activeSession.guildId,
-                        voiceChannelId: activeSession.voiceChannelId,
-                        createdAt: activeSession.startedAt,
-                        tracksPlayed: 0,
+                        createdAt: now,
+                        attempts: 0,
+                        processedAt: null,
+                        nextAttemptAt: null,
                     },
-                };
-                for (const [listenerId, listenerMs] of qualifiedListeners) {
-                    sessionStatsUpdate.$inc[
-                        `listeners.${listenerId}.listenedMs`
-                    ] = listenerMs;
-                    sessionStatsUpdate.$set[
-                        `listeners.${listenerId}.userId`
-                    ] = String(listenerId);
-                }
-                await db.collection("voiceSessionStats").updateOne(
-                    { voiceChannelId: activeSession.voiceChannelId },
-                    sessionStatsUpdate,
-                    { upsert: true, session: mongoSession }
-                );
-            }
-
-            for (let i = 0; i < qualifiedListeners.length; i++) {
-                for (let j = i + 1; j < qualifiedListeners.length; j++) {
-                    const [userA, durationA] = qualifiedListeners[i];
-                    const [userB, durationB] = qualifiedListeners[j];
-                    const sharedMs = Math.min(durationA, durationB);
-                    if (sharedMs < 5000) continue;
-
-                    await ensureUser(userA, mongoSession);
-                    await ensureUser(userB, mongoSession);
-
-                    await db.collection('sharedListening').updateOne(
-                        { userId: userA, friendId: userB, guildId: activeSession.guildId },
-                        { $inc: { sharedMs } },
-                        { upsert: true, session: mongoSession }
-                    );
-
-                    await db.collection('sharedListening').updateOne(
-                        { userId: userB, friendId: userA, guildId: activeSession.guildId },
-                        { $inc: { sharedMs } },
-                        { upsert: true, session: mongoSession }
-                    );
-                }
-            }
+                },
+                { upsert: true, session: mongoSession }
+            );
 
             await db.collection('sessionParticipants').deleteMany(
                 { sessionId },
@@ -378,7 +624,7 @@ async function endSession(sessionId, completedNaturally = false, actualPositionM
                 { session: mongoSession }
             );
 
-            console.log(`[euphire] endSession: session ${sessionId} closed successfully`);
+            console.log(`[euphire] endSession: queued stats for ${statListeners.length} listener(s), session ${sessionId} closed`);
         });
     } catch (error) {
         console.error("[euphire] Failed to end stats session:", error.message);
@@ -386,6 +632,8 @@ async function endSession(sessionId, completedNaturally = false, actualPositionM
     } finally {
         await mongoSession.endSession();
     }
+
+    scheduleStatsFlush();
 }
 
 /**
@@ -739,7 +987,8 @@ async function clearGlobalProfileStats() {
  */
 async function cleanupOrphanedSessions() {
     if (!isDBConnected()) return;
-    
+    scheduleStatsFlush();
+
     const db = getDB();
     const now = Date.now();
     const staleThreshold = 24 * 60 * 60 * 1000; // 24 hours
@@ -774,4 +1023,5 @@ module.exports = {
     removeProfileTrackWording,
     resetUserProfileStats,
     cleanupOrphanedSessions,
+    flushStatsOutbox,
 };

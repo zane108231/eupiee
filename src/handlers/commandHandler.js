@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const { Collection } = require("discord.js");
+const { Collection, EmbedBuilder } = require("discord.js");
 const {
     createErrorEmbed,
     createOwnedSessionElsewherePayload,
@@ -322,6 +322,82 @@ async function handlePrefixCommand(client, message) {
     // console.log(`[euphire] Command routing: bot=${botId}, guild=${guildId}, command=${command?.data?.name || rawName}, voiceChannel=${voiceChannelId}, shouldHandle=${shouldHandle}, isMusic=${isMusic}`);
 
     if (!shouldHandle) {
+        // A command sent by directly mentioning a specific bot ("@Euphie join")
+        // should tell the user which bot to mention when this one is busy in
+        // another voice channel of the same server.
+        const mentionBotId = message.mentionBotId || null;
+        if (
+            mentionBotId &&
+            mentionBotId === client.user?.id &&
+            isMusic &&
+            guildId &&
+            voiceChannelId
+        ) {
+            const occupiedVoiceChannelId =
+                coordinator.getBotVoiceChannelInGuild(botId, guildId);
+            const userOwnsSession = coordinator.getUserSessionInGuild(
+                message.author.id,
+                guildId,
+                voiceChannelId
+            );
+            if (
+                occupiedVoiceChannelId &&
+                occupiedVoiceChannelId !== voiceChannelId &&
+                !userOwnsSession
+            ) {
+                const channelName =
+                    message.guild?.channels?.cache?.get(
+                        occupiedVoiceChannelId
+                    )?.name || "another channel";
+
+                const sessionOwner =
+                    coordinator.getSessionOwner(voiceChannelId) ||
+                    coordinator.resolveSessionOwner(
+                        voiceChannelId,
+                        message.guild
+                    );
+                const ownerClient = sessionOwner
+                    ? coordinator.getClient(sessionOwner)
+                    : null;
+                const availableBotId = coordinator.getAvailableBotInGuild(
+                    guildId
+                );
+                const availableClient = availableBotId
+                    ? coordinator.getClient(availableBotId)
+                    : null;
+                const suggestedClient = ownerClient?.user
+                    ? ownerClient
+                    : availableClient?.user
+                      ? availableClient
+                      : null;
+
+                if (suggestedClient) {
+                    const embed = new EmbedBuilder()
+                        .setColor(0xed4245)
+                        .setDescription(
+                            `I am already in **${channelName}** and you do not own the session, please use <@${suggestedClient.user.id}> instead!`
+                        );
+                    try {
+                        await message.channel.send({ embeds: [embed] });
+                    } catch (error) {
+                        console.error(
+                            `[euphire] Could not send busy-bot notice in guild ${guildId}:`,
+                            error.message
+                        );
+                    }
+                } else {
+                    const { buildNoBotsAvailablePayload } = require("../utils/playback");
+                    try {
+                        await message.channel.send(buildNoBotsAvailablePayload());
+                    } catch (error) {
+                        console.error(
+                            `[euphire] Could not send no-bots notice in guild ${guildId}:`,
+                            error.message
+                        );
+                    }
+                }
+            }
+        }
         // This bot should not respond - let the correct bot handle it
         return true;
     }
