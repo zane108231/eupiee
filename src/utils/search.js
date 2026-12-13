@@ -758,7 +758,7 @@ async function findSpotifyTrackMetadata(riffy, track, requester) {
     }
 
     const { title, author } = getTrackDisplayParts(track);
-    if (!title || title === "Unknown track" || author === "Unknown artist") {
+    if (!title || title === "Unknown track") {
         return {
             url: existingUrl,
             artworkUrl: track?.info?.spotifyArtworkUrl || null,
@@ -767,39 +767,51 @@ async function findSpotifyTrackMetadata(riffy, track, requester) {
         };
     }
 
-    try {
-        const result = await resolveTracks(riffy, {
-            query: `${title} ${author}`,
-            source: "spsearch",
-            requester,
-            node: track?.node,
-        });
-        const rankedTracks = rankSearchTracks(result.tracks, `${title} ${author}`);
-        const spotifyTrack = rankedTracks.find(
-            (candidate) =>
-                String(candidate.info?.sourceName || "").toLowerCase() === "spotify" &&
-                getSpotifyTrackUrl(candidate)
-        );
-        return {
-            url: getSpotifyTrackUrl(spotifyTrack) || existingUrl,
-            artworkUrl: getSpotifyArtwork(spotifyTrack) ||
-                track?.info?.spotifyArtworkUrl ||
-                null,
-            title: spotifyTrack?.info?.title || null,
-            artist: spotifyTrack?.info?.author || null,
-        };
-    } catch (error) {
-        console.warn(
-            `[euphire] Could not resolve Spotify link for "${title} by ${author}":`,
-            error.message
-        );
-        return {
-            url: existingUrl,
-            artworkUrl: track?.info?.spotifyArtworkUrl || null,
-            title: existingTitle,
-            artist: existingArtist,
-        };
+    const fallbackArtist = cleanDisplayArtist(track?.info?.author || "")
+        .replace(/\s+-\s+Topic$/i, "");
+    const withChannel =
+        fallbackArtist && fallbackArtist !== "Unknown artist"
+            ? `${title} ${fallbackArtist}`
+            : null;
+    const queries =
+        author !== "Unknown artist"
+            ? [`${title} ${author}`]
+            : withChannel
+              ? [title, withChannel]
+              : [title];
+
+    let spotifyTrack = null;
+    for (const query of queries) {
+        try {
+            const result = await resolveTracks(riffy, {
+                query,
+                source: "spsearch",
+                requester,
+                node: track?.node,
+            });
+            const rankedTracks = rankSearchTracks(result.tracks, query);
+            spotifyTrack = rankedTracks.find(
+                (candidate) =>
+                    String(candidate.info?.sourceName || "").toLowerCase() ===
+                        "spotify" && getSpotifyTrackUrl(candidate)
+            );
+            if (spotifyTrack) break;
+        } catch (error) {
+            console.warn(
+                `[euphire] Could not resolve Spotify link for "${query}":`,
+                error.message
+            );
+        }
     }
+
+    return {
+        url: getSpotifyTrackUrl(spotifyTrack) || existingUrl,
+        artworkUrl: getSpotifyArtwork(spotifyTrack) ||
+            track?.info?.spotifyArtworkUrl ||
+            null,
+        title: spotifyTrack?.info?.title || null,
+        artist: spotifyTrack?.info?.author || null,
+    };
 }
 
 function applySpotifyTrackMetadata(track, metadata) {
@@ -936,6 +948,8 @@ module.exports = {
     getSpotifyTrackDisplayParts,
     getSpotifyTrackFailureName,
     getTrackDisplayParts,
+    cleanDisplayTitle,
+    cleanDisplayArtist,
     getSpotifyTrackUrl,
     getTrackAnnouncementUrl,
     findSpotifyTrackUrl,

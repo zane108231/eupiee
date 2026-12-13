@@ -483,7 +483,7 @@ async function getUnseededTrack(
         "top hits",
         "trending music",
     ]).slice(0, 2)) {
-        const track = await resolveYoutubeTrack(
+        const track = await resolveSpotifyCandidate(
             client,
             { title: query },
             requester,
@@ -544,7 +544,7 @@ async function resolvePlayableTrack(client, track, requester) {
     }
 }
 
-async function resolveYoutubeTrack(
+async function resolveSpotifyCandidate(
     client,
     candidate,
     requester,
@@ -558,7 +558,7 @@ async function resolveYoutubeTrack(
     try {
         const result = await client.riffy.resolve({
             query,
-            source: "ytsearch",
+            source: "spsearch",
             requester,
         });
         const tracks = result?.tracks || [];
@@ -571,13 +571,10 @@ async function resolveYoutubeTrack(
               )
             : tracks[0];
         if (!track) return null;
-        if (track.info && !track.info.requester) {
-            track.info.requester = requester;
-        }
-        return track;
+        return await resolvePlayableTrack(client, track, requester);
     } catch (error) {
         console.error(
-            `[euphire] Autoplay YouTube resolution failed for "${title}":`,
+            `[euphire] Autoplay Spotify resolution failed for "${title}":`,
             error.message
         );
         return null;
@@ -705,7 +702,7 @@ async function performAutoplay(client, player, guildData = {}) {
         if (cand.history) {
             if (audioResolutionAttempts >= maxAudioResolutionAttempts) break;
             audioResolutionAttempts += 1;
-            const resolved = await resolveYoutubeTrack(
+            const resolved = await resolveSpotifyCandidate(
                 client,
                 cand,
                 requester,
@@ -794,7 +791,7 @@ async function performAutoplay(client, player, guildData = {}) {
         );
         for (const seed of replaySeeds) {
             if (isRecentlyPlayedCandidate(guildData, seed)) continue;
-            const resolved = await resolveYoutubeTrack(
+            const resolved = await resolveSpotifyCandidate(
                 client,
                 seed,
                 requester,

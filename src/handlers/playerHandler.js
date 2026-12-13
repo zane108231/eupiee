@@ -34,6 +34,8 @@ const {
     getTrackAnnouncementUrl,
     findSpotifyTrackMetadata,
     applySpotifyTrackMetadata,
+    cleanDisplayTitle,
+    cleanDisplayArtist,
 } = require("../utils/search");
 const coordinator = require("../utils/mongoCoordinator");
 const config = require("../../config");
@@ -560,9 +562,15 @@ function formatAnnouncementTemplate(template, client, player, track) {
         requester.username ||
         "Unknown";
     const sourceName = info.sourceName || info.source?.name || "Unknown";
+    const displayTitle = cleanDisplayTitle(
+        info.spotifyTitle || info.displayTitle || info.title
+    );
+    const displayAuthor = cleanDisplayArtist(
+        info.spotifyArtist || info.displayAuthor || info.author
+    ).replace(/\s+-\s+Topic$/i, "");
     const values = {
-        "track.title": info.title || "Unknown track",
-        "track.author": info.author || "Unknown artist",
+        "track.title": displayTitle || "Unknown track",
+        "track.author": displayAuthor || "Unknown artist",
         "track.duration": fmtDuration(info.length),
         "track.source.name": sourceName,
         "track.source.icon.emoji": getTrackSourceEmoji(client, player, track),
