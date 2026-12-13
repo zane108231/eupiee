@@ -146,6 +146,8 @@ module.exports = {
                     require("../commands/testbot").data.toJSON(),
                     require("../commands/christmasprofile").data.toJSON(),
                     require("../commands/send").data.toJSON(),
+                    require("../commands/invite").data.toJSON(),
+                    require("../commands/servers").data.toJSON(),
                     ...require("../commands/model").commands.map((command) => command.data.toJSON()),
                 ]
                 : [];
