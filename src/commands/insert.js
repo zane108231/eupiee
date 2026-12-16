@@ -548,6 +548,7 @@ module.exports = {
                 player.queue.clear();
                 player.queue.add(track);
                 queueArray.forEach((queuedTrack) => player.queue.add(queuedTrack));
+                player._euphirePriorityTrack = track;
                 if (parsed.options.now && !wasIdle) player.stop();
 
                 const etaMs = wasIdle

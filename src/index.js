@@ -17,11 +17,14 @@ const config = require("../config");
 const { loadCommands } = require("./handlers/commandHandler");
 const { setupPlayerHandler } = require("./handlers/playerHandler");
 const { patchRiffyResolve } = require("./utils/search");
+const { installLavalinkEndTimeSupport } = require("./utils/lavalinkEndTime");
 const coordinator = require("./utils/mongoCoordinator");
 const {
     connectToMongoDB,
     disconnectFromMongoDB,
 } = require("./utils/database");
+
+installLavalinkEndTimeSupport();
 
 // ======================================================
 // HTTP SERVER - NO EXPRESS REQUIRED

@@ -305,6 +305,25 @@ function enqueuePlaybackTracks(player, tracks, options = {}) {
     }
 }
 
+function shuffleQueueSegment(queue, startIndex, protectedTrack = null) {
+    const segment = queue.slice(startIndex);
+    const protectedIndex = segment.indexOf(protectedTrack);
+    if (protectedIndex !== -1) segment.splice(protectedIndex, 1);
+
+    for (let index = segment.length - 1; index > 0; index--) {
+        const swapIndex = Math.floor(Math.random() * (index + 1));
+        [segment[index], segment[swapIndex]] = [
+            segment[swapIndex],
+            segment[index],
+        ];
+    }
+
+    if (protectedIndex !== -1) {
+        segment.splice(protectedIndex, 0, protectedTrack);
+    }
+    queue.splice(startIndex, queue.length - startIndex, ...segment);
+}
+
 function getSearchSource(searchType, fallback = "spsearch") {
     return SEARCH_TYPE_SOURCES[String(searchType || "").toLowerCase()] || fallback;
 }
@@ -317,4 +336,5 @@ module.exports = {
     parseTimeToMs,
     preparePlaybackTracks,
     readPlaybackArguments,
+    shuffleQueueSegment,
 };

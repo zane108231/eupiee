@@ -262,6 +262,7 @@ function serializeTrack(track, includeEncoded = true) {
         spotifyArtist: info.spotifyArtist || null,
         spotifyUrl: info.spotifyUrl || null,
         spotifyArtworkUrl: info.spotifyArtworkUrl || null,
+        spotifyTrimEndMs: Number(info.spotifyTrimEndMs) || null,
         displayTitle: info.displayTitle || null,
         displayAuthor: info.displayAuthor || null,
         playbackOptions: info.playbackOptions
@@ -495,6 +496,8 @@ function resolveSavedTrack(client, savedTrack) {
             spotifyArtist: savedTrack.spotifyArtist,
             spotifyUrl: savedTrack.spotifyUrl,
             spotifyArtworkUrl: savedTrack.spotifyArtworkUrl,
+            spotifyTrimEndMs:
+                Number(savedTrack.spotifyTrimEndMs) || undefined,
             displayTitle: savedTrack.displayTitle,
             displayAuthor: savedTrack.displayAuthor,
             playbackOptions: savedTrack.playbackOptions || undefined,

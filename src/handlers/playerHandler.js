@@ -725,6 +725,9 @@ function setupPlayerHandler(client) {
             }
 
             markPlayerTrackStarted(player, track);
+            if (player._euphirePriorityTrack === track) {
+                delete player._euphirePriorityTrack;
+            }
 
             if (player._commandPlaybackEndTimer) {
                 clearInterval(player._commandPlaybackEndTimer);
@@ -1005,6 +1008,9 @@ function setupPlayerHandler(client) {
     // NOTE: Riffy doesn't reliably emit trackEnd, so we use trackStart fallback and queueEnd instead
     client.riffy.on("trackEnd", async (player, track, payload) => {
         try {
+            if (player._euphirePriorityTrack === track) {
+                delete player._euphirePriorityTrack;
+            }
             markPlayerTrackEnded(player, track);
 
             if (player._commandPlaybackEndTimer) {

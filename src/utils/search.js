@@ -1,5 +1,6 @@
 const { Track } = require("riffy/build/structures/Track");
 const SEARCH_REQUEST_TIMEOUT_MS = 10000;
+const MIN_SPOTIFY_YOUTUBE_DURATION_GAP_MS = 15000;
 
 const SUCCESS_TYPES = new Set([
     "search",
@@ -428,6 +429,31 @@ async function searchYoutubeTrack(riffy, track, requester, node, onSearch) {
     return bestLyricsMatch || bestFallbackMatch;
 }
 
+function getSpotifyYoutubeTrimEndMs(spotifyDurationMs, youtubeTrackInfo) {
+    const spotifyDuration = Number(spotifyDurationMs);
+    const youtubeDuration = Number(youtubeTrackInfo?.length);
+    const isSeekable =
+        youtubeTrackInfo?.seekable === true ||
+        youtubeTrackInfo?.isSeekable === true;
+    const isStream =
+        youtubeTrackInfo?.stream === true || youtubeTrackInfo?.isStream === true;
+    if (
+        !Number.isFinite(spotifyDuration) ||
+        spotifyDuration <= 0 ||
+        !Number.isFinite(youtubeDuration) ||
+        youtubeDuration <= spotifyDuration ||
+        !isSeekable ||
+        isStream
+    ) {
+        return null;
+    }
+
+    return youtubeDuration - spotifyDuration >=
+        MIN_SPOTIFY_YOUTUBE_DURATION_GAP_MS
+        ? spotifyDuration
+        : null;
+}
+
 async function resolveSpotifyTrackAudio(riffy, track, requester, { onYoutubeSearch } = {}) {
     const sourceName = String(track?.info?.sourceName || "").toLowerCase();
     if (!["spotify", "applemusic", "apple-music"].includes(sourceName)) {
@@ -447,6 +473,19 @@ async function resolveSpotifyTrackAudio(riffy, track, requester, { onYoutubeSear
                 `[euphire] No matching YouTube video found for catalog track "${track.info.title}" by "${track.info.author}"`
             );
             return null;
+        }
+
+        const spotifyTrimEndMs =
+            sourceName === "spotify"
+                ? getSpotifyYoutubeTrimEndMs(
+                      track.info.length,
+                      youtubeTrack.info
+                  )
+                : null;
+        if (spotifyTrimEndMs) {
+            track.info.spotifyTrimEndMs = spotifyTrimEndMs;
+        } else {
+            delete track.info.spotifyTrimEndMs;
         }
 
         track.track = youtubeTrack.track;
@@ -937,6 +976,7 @@ module.exports = {
     resolveTracks,
     searchYoutubeTrack,
     resolveSpotifyTrackAudio,
+    getSpotifyYoutubeTrimEndMs,
     patchRiffyResolve,
     normalizeSpotifyUrl,
     buildIdentifiers,

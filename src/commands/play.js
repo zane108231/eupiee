@@ -55,6 +55,7 @@ const {
     getSearchSource,
     preparePlaybackTracks,
     readPlaybackArguments,
+    shuffleQueueSegment,
 } = require("../utils/playbackOptions");
 
 const PLAYBACK_OPTIONS = [
@@ -101,15 +102,6 @@ function getUserQueueTracks(player, userId) {
     return player.queue.filter(
         (track) => String(track.info?.requester?.id || "") === String(userId)
     );
-}
-
-function shuffleQueueSegment(queue, startIndex) {
-    const segment = queue.slice(startIndex);
-    for (let index = segment.length - 1; index > 0; index--) {
-        const swapIndex = Math.floor(Math.random() * (index + 1));
-        [segment[index], segment[swapIndex]] = [segment[swapIndex], segment[index]];
-    }
-    queue.splice(startIndex, segment.length, ...segment);
 }
 
 // Find album art on a track, trying every place a Lavalink/Riffy track can store it
@@ -778,7 +770,11 @@ module.exports = {
                     addedTracks.push(track.info.title || "Unknown");
                 }
                 if (settings.defaultSelectRandom) {
-                    shuffleQueueSegment(player.queue, insertionIndex);
+                    shuffleQueueSegment(
+                        player.queue,
+                        insertionIndex,
+                        player._euphirePriorityTrack
+                    );
                 }
 
                 if (initialPlaylistBatch.playableTracks.length === 0) {
@@ -889,7 +885,11 @@ module.exports = {
                                     addedTracks.push(track.info.title || "Unknown");
                                 }
                                 if (settings.defaultSelectRandom) {
-                                    shuffleQueueSegment(player.queue, insertionIndex);
+                                    shuffleQueueSegment(
+                                        player.queue,
+                                        insertionIndex,
+                                        player._euphirePriorityTrack
+                                    );
                                 }
                             }
                         );
